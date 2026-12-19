@@ -15,7 +15,7 @@ class LocalExecutor:
     def run(self, job: Job) -> JobResult:
         job_dir = self._builds_dir / job.runner.name / job.commit
         job_dir.mkdir(parents=True, exist_ok=True)
-        repo_path = job_dir / "repo"
+        repo_path = (job_dir / "repo").resolve()
         log_path = job_dir / "job.log"
 
         with log_path.open("w") as log:
