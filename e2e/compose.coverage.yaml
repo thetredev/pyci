@@ -1,0 +1,45 @@
+# Coverage of the E2E stack: an override of compose.yaml that the E2E tests add when pytest measures coverage
+# (tests/e2e/conftest.py). PYCI_E2E_COVERAGE is a directory at the same path on the host and in every container:
+#
+#   site/          on PYTHONPATH: `coverage` (the host's copy) and a sitecustomize.py that starts it in every process
+#   coveragerc     COVERAGE_PROCESS_START: what to measure, where to write (`data/`, one file per process)
+#
+# The runners pass PYTHONPATH and COVERAGE_PROCESS_START on to their worker processes; the job containers get both
+# through PYCI_CONTAINER_OPTIONS (pyci sets their PYTHONPATH to /opt/pyci itself, so `coverage` and sitecustomize.py
+# are mounted there). The tests combine `data/` with the data of the pytest process after `docker compose down`.
+
+x-coverage-environment: &coverage-environment
+  PYTHONPATH: ${PYCI_E2E_COVERAGE}/site
+  COVERAGE_PROCESS_START: ${PYCI_E2E_COVERAGE}/coveragerc
+
+x-coverage-volumes: &coverage-volumes
+  - ${PYCI_E2E_COVERAGE}:${PYCI_E2E_COVERAGE}
+
+x-runner-environment: &runner-environment
+  <<: *coverage-environment
+  # One `docker run` argument per line (a literal block, not a folded one).
+  PYCI_CONTAINER_OPTIONS: |
+    --security-opt
+    label=disable
+    --volume
+    ${PYCI_E2E_COVERAGE}:${PYCI_E2E_COVERAGE}
+    --volume
+    ${PYCI_E2E_COVERAGE}/site/coverage:/opt/pyci/coverage:ro
+    --volume
+    ${PYCI_E2E_COVERAGE}/site/sitecustomize.py:/opt/pyci/sitecustomize.py:ro
+    --env
+    COVERAGE_PROCESS_START=${PYCI_E2E_COVERAGE}/coveragerc
+
+services:
+  pyci:
+    environment: *coverage-environment
+    volumes: *coverage-volumes
+  runner-01:
+    environment: *runner-environment
+    volumes: *coverage-volumes
+  runner-02:
+    environment: *runner-environment
+    volumes: *coverage-volumes
+  runner-03:
+    environment: *runner-environment
+    volumes: *coverage-volumes

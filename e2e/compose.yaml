@@ -9,8 +9,8 @@ name: pyci-e2e
 
 # Jobs that declare an image run as `docker run` on the engine of the host: the engine's socket is mounted into the
 # runners, and the builds directory is mounted at the same path in the runner and on the host, because the engine
-# resolves the paths of `docker run --volume` on the host. PYCI_E2E_SOCKET is the host's socket (/var/run/docker.sock
-# for docker, $XDG_RUNTIME_DIR/podman/podman.sock for rootless podman) and PYCI_E2E_BUILDS the shared directory; the
+# resolves the paths of `docker run --volume` on the host. PYCI_E2E_SOCKET is the host's socket ($XDG_RUNTIME_DIR/podman/podman.sock
+# for rootless podman, preferred, else /var/run/docker.sock for docker) and PYCI_E2E_BUILDS the shared directory; the
 # E2E tests choose both. The runners are root in their container: that is how they may use the socket (with rootless
 # podman root is the user who owns it, with docker the socket belongs to root).
 x-runner-environment: &runner-environment
@@ -18,7 +18,10 @@ x-runner-environment: &runner-environment
   RUNNER_EXECUTOR: docker
   RUNNER_VOLUMES: /builds
   # SELinux hosts (Fedora, rootless podman) would not let the job containers read the shared directory.
-  PYCI_CONTAINER_OPTIONS: "--security-opt\nlabel=disable"
+  # One `docker run` argument per line: a literal block (`|`); a folded one (`>`) would join them with spaces.
+  PYCI_CONTAINER_OPTIONS: |
+    --security-opt
+    label=disable
 
 x-runner: &runner
   env_file: runner.env

@@ -517,12 +517,23 @@ The coordinator also answers `GET /runners` with the runners that announced them
 
 The tests in `tests/e2e` bring that stack up (`docker compose`, which works with docker and, through its socket,
 podman), push commits to the git server and check from the outside which runner ran which job and whether the files
-went through the coordinator. They build images, so the normal run leaves them out (they carry the `e2e` marker, which the default run deselects, see `conftest.py`):
+went through the coordinator. Besides the test pipeline they push others (`tests/e2e/pipelines/`: hooks, git
+workspaces, conditional needs, failing and broken runs), run a lone runner without a coordinator, restart the git server,
+the coordinator and a runner, and send malformed requests to the coordinator and a runner's listener. They build
+images, so the normal run leaves them out (they carry the `e2e` marker, which the default run deselects, see
+`conftest.py`):
 
 ```sh
 uv run pytest --e2e-only      # only the E2E tests; PYCI_E2E_KEEP=1 leaves the stack running; starts podman.socket itself if it is not active (and stops it again)
+# the engine socket for job containers: rootless podman's if it exists, else docker's ($DOCKER_HOST, /var/run/docker.sock);
+# with neither, the run stops with exit status 1 and a message
 uv run pytest --e2e           # unit tests and E2E tests
 ```
+
+The coverage report of an E2E run is the coverage of the stack: `e2e/compose.coverage.yaml` (added only by the tests,
+while pytest-cov measures) starts `coverage` in every Python process of the containers (coordinator, runners, their
+worker processes and the job containers) through a `sitecustomize.py` on `PYTHONPATH`, and the tests combine that data
+with their own once the stack is down.
 
 ## Development
 

@@ -52,6 +52,10 @@ branch = true
 # The default `.coverage` (git-ignored); not inside the HTML directory, which CI publishes.
 data_file = "coverage/.coverage"
 
+[tool.coverage.paths]
+# The E2E stack measures the `pyci` of its images and job containers (tests/e2e/conftest.py): the same sources.
+pyci = ["src/pyci", "*/site-packages/pyci", "/opt/pyci/pyci"]
+
 [tool.coverage.report]
 show_missing = true
 # The suite is at 100 %; the gate is close to it, so a drop is noticed (AGENTS.md: 80 % is the floor).

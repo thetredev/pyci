@@ -7,7 +7,7 @@ offers it a job tree, which makes the outcome of these tests deterministic.
 
 import subprocess
 
-from tests.e2e.stack import JOBS, Stack, compose, eventually
+from tests.e2e.stack import JOBS, Stack, compose, eventually, published_port
 
 
 def test_the_runners_announce_their_tags_to_the_coordinator(stack: Stack) -> None:
@@ -80,3 +80,32 @@ def test_no_job_log_has_a_traceback(stack: Stack) -> None:
     for runner in {status["runner"] for status in run.values()}:
         log = stack.job_log(runner, commit)
         assert "Traceback" not in log, f"{runner}:\n{log}"
+
+
+def logged(service: str, text: str) -> bool | None:
+    return True if text in compose("logs", "--no-color", service, check=False) else None
+
+
+def test_the_runners_survive_their_repository_going_away(stack: Stack) -> None:
+    compose("stop", "repo")
+    try:
+        eventually("runner-01 to fail polling", lambda: logged("runner-01", "Polling runner-01 failed"))
+    finally:
+        compose("start", "repo")
+    # the engine may publish the restarted server on another port
+    stack.repo = f"git://127.0.0.1:{published_port('repo', 9418)}/pipeline.git"
+    run = stack.run_of(stack.push_commit())
+    assert {job: status["state"] for job, status in run.items()} == dict.fromkeys(JOBS, "success")
+
+
+def test_the_fleet_survives_a_restart_of_the_coordinator(stack: Stack) -> None:
+    compose("stop", "pyci")
+    try:
+        eventually("runner-01 to miss the coordinator", lambda: logged("runner-01", "Could not reach the coordinator"))
+    finally:
+        compose("up", "--detach", "--wait", "pyci")  # `start` does not wait for the coordinator to listen
+    stack.coordinator = f"http://127.0.0.1:{published_port('pyci', 8080)}"
+    # the coordinator keeps nothing in memory across a restart: the runners announce themselves again
+    stack.wait_for_runners({"runner-01", "runner-02", "runner-03"})
+    run = stack.run_of(stack.push_commit())
+    assert {job: status["state"] for job, status in run.items()} == dict.fromkeys(JOBS, "success")
