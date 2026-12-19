@@ -4,20 +4,20 @@ import pyci
 from pyci import Context, Hook, HookType
 
 
-def uv(ctx: Context, *args: str) -> None:
+def uv(*args: str) -> None:
     pyci.command("uv run", *args)
 
 
 @pyci.job
-def lint(ctx: Context) -> None:
-    uv(ctx, "ruff", "check", ".")
-    uv(ctx, "ruff", "format", "--check", ".")
-    uv(ctx, "ty", "check")
+def lint(_: Context) -> None:
+    uv("ruff check .")
+    uv("ruff format --check .")
+    uv("ty check")
 
 
 @pyci.job.needs(lint)
-def test(ctx: Context) -> None:
-    uv(ctx, "pytest", "-q")
+def test(_: Context) -> None:
+    uv("pytest -q")
 
 
 @pyci.on(HookType.JOB_FINISHED)
