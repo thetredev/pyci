@@ -46,6 +46,7 @@ src/pyci/
   git_settings.py GitStrategy/SubmoduleStrategy (StrEnums), GitSettings (as declared) / ResolvedGitSettings, GitConfig (`pyci.git`) + SubmoduleConfig; validation of depth/constants
   files.py        FileStore: `ctx.files.open` (default mode a+ with seek(0)) / `path`; names must stay inside the root
   dependency.py   `failed(x)` / `succeeded(x)` -> Dependency(job, NeedState): conditional `needs` entries (a plain need is not a Dependency)
+  constants.py    every named constant (file/dir names, env vars, defaults, logger names, git/uv program names, CLI/config keys), prefixed by context (`FILES_`, `RUN_`, `VENV_`, `WORKER_`, `CONFIG_`, `CLI_`, `LOGGER_`, ...). Values only, imports nothing from PyCI
   hooks.py        HookType (StrEnum of lifecycle hook hooks), Payload (dict with attribute access, read-only attrs), Hook (frozen dataclass: type, payload)
   command.py        `pyci.command(*args, cwd=None)`: joins args with spaces, `shlex.split`s the result (quotes group words), `subprocess.run(check=True)`; the resolved cwd must be inside `$PYCI_RUN_DIR` (set by the worker via `_venv_environment`), else ValueError
   context.py      Context handed to every handler/job: repo_path, commit, variables, logger, data (free-form, shared by all jobs of a run; unsynchronised)
@@ -90,6 +91,7 @@ Data flow: `Poller.poll_once` -> `Job(runner, commit)` -> `LocalExecutor.run` (c
 
 Follow the existing code when it differs from these defaults.
 
+- Named constants live only in `src/pyci/constants.py`, with a prefix for their context (`RUN_LOG_FILE`, `CONFIG_DEFAULT_BRANCH`). Add new ones there, not in the module that uses them. Enums and the `EXECUTORS` registry stay with their code.
 - Modern syntax for Python 3.15 (`X | None`, `type` aliases, `StrEnum`, `slots=True` dataclasses).
 - Type hints on all public functions, methods and members. Extension points are `Protocol`s (`Executor`); test fakes satisfy them structurally. `ty check` must pass.
 - Keep modules small and focused. Pass settings as values (`Config`, `RunnerConfig`, `Job`), not `argparse.Namespace`; keep logic importable so it is testable without invoking the CLI.
@@ -106,6 +108,7 @@ Follow the existing code when it differs from these defaults.
 - Cover success and failure paths (missing `ci.py`, failing handler, failing checkout, `job_finished` after a failure).
 - Keep tests deterministic: no wall-clock sleeps (wait on `threading.Event` or call `poll_once` directly), no unseeded randomness, no reliance on test order.
 - Regression tests for path handling use a relative `builds_dir`.
+- The constants rule applies to tests too: a value that `src/pyci/constants.py` defines (directory and file names, env vars, statuses, logger names, program names, defaults) is imported from there, not written as a literal. Test-only values (fixture sources, arbitrary `tmp_path` names, test data) stay inline. Add a new shared value to `constants.py` rather than defining it in a test module.
 
 ## Repository hygiene
 

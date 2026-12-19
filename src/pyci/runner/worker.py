@@ -20,22 +20,38 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from pyci import Context, FileStore, Hook, HookType, Payload, default_registry
-from pyci.command import RUN_DIR_ENV
+from pyci.constants import (
+    COMMAND_RUN_DIR_ENV,
+    ENV_PYTHONPATH,
+    ENV_VIRTUAL_ENV,
+    LOGGER_FRAMEWORK,
+    RUN_FILES_DIR,
+    RUN_HOOKS_STORE,
+    RUN_STATUS_FAILED,
+    RUN_STATUS_SUCCESS,
+    RUN_TREE_PREFIX,
+    RUN_VENV,
+    RUN_VENVS_DIR,
+    RUN_WORKSPACES_DIR,
+    WORKER_FLAG_JOBS,
+    WORKER_FLAG_SUPERVISED,
+    WORKER_LOG_FORMAT,
+    WORKER_MODULE,
+    WORKER_PIPELINE_FILE,
+    WORKER_PIPELINE_MODULE,
+)
 from pyci.git_settings import ResolvedGitSettings
 from pyci.registry import WorkspacePreparer
 from pyci.runner.venv import ensure_venv, pyci_path_shim
 from pyci.runner.workspace import origin_url, prepare_workspace
 
-PIPELINE_FILE = "ci.py"
-RUN_VENV = "run"
-
 
 def load_pipeline(repo_path: Path) -> None:
     """Import the user's ci.py so its @on handlers register themselves."""
-    pipeline = repo_path / PIPELINE_FILE
+    pipeline = repo_path / WORKER_PIPELINE_FILE
     if not pipeline.is_file():
-        raise FileNotFoundError(f"{PIPELINE_FILE} not found in {repo_path}")
-    spec = importlib.util.spec_from_file_location("user_ci", pipeline)
+        raise FileNotFoundError(f"{WORKER_PIPELINE_FILE} not found in {repo_path}")
+    spec = importlib.util.spec_from_file_location(WORKER_PIPELINE_MODULE, pipeline)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -47,7 +63,7 @@ class PipelineError(Exception):
 
 
 def _tree_name(tree: list[str]) -> str:
-    return f"tree-{tree[0]}"
+    return f"{RUN_TREE_PREFIX}{tree[0]}"
 
 
 def _fresh_file_store(directory: Path) -> FileStore:
@@ -59,7 +75,7 @@ def _fresh_file_store(directory: Path) -> FileStore:
 
 def _workspace_preparer(repo_path: Path, commit: str, run_dir: Path) -> WorkspacePreparer:
     def prepare(name: str, git: ResolvedGitSettings, context: Context) -> Path:
-        return prepare_workspace(run_dir / "workspaces" / name, git, origin_url(repo_path), commit)
+        return prepare_workspace(run_dir / RUN_WORKSPACES_DIR / name, git, origin_url(repo_path), commit)
 
     return prepare
 
@@ -69,25 +85,25 @@ def _venv_environment(venv_dir: Path, run_dir: Path) -> dict[str, str]:
 
     `PYCI_RUN_DIR` names the run directory, which `pyci.command` refuses to leave."""
     environment = dict(os.environ)
-    environment.pop("VIRTUAL_ENV", None)
-    environment[RUN_DIR_ENV] = str(run_dir.resolve())
+    environment.pop(ENV_VIRTUAL_ENV, None)
+    environment[COMMAND_RUN_DIR_ENV] = str(run_dir.resolve())
     shim = str(pyci_path_shim(venv_dir))
-    environment["PYTHONPATH"] = os.pathsep.join(filter(None, [shim, environment.get("PYTHONPATH")]))
+    environment[ENV_PYTHONPATH] = os.pathsep.join(filter(None, [shim, environment.get(ENV_PYTHONPATH)]))
     return environment
 
 
 def _run_tree_process(repo_path: Path, commit: str, run_dir: Path, tree: list[str]) -> bool:
     """Run one job tree in its own venv and process; the venv lives under `run_dir`."""
-    logger = logging.getLogger("pyci")
-    venv_dir = run_dir / "venvs" / _tree_name(tree)
+    logger = logging.getLogger(LOGGER_FRAMEWORK)
+    venv_dir = run_dir / RUN_VENVS_DIR / _tree_name(tree)
     try:
         python = ensure_venv(venv_dir, repo_path)
         environment = _venv_environment(venv_dir, run_dir)
         command = [
             str(python),
             "-m",
-            "pyci.runner.worker",
-            "--jobs",
+            WORKER_MODULE,
+            WORKER_FLAG_JOBS,
             ",".join(tree),
             str(repo_path),
             commit,
@@ -98,7 +114,7 @@ def _run_tree_process(repo_path: Path, commit: str, run_dir: Path, tree: list[st
     except Exception:
         logger.exception("Tree %s failed to start", tree[0])
         return False
-    logger.info("Tree %s finished: %s", tree[0], "success" if success else "failed")
+    logger.info("Tree %s finished: %s", tree[0], RUN_STATUS_SUCCESS if success else RUN_STATUS_FAILED)
     return success
 
 
@@ -116,7 +132,7 @@ def run_trees(repo_path: Path, commit: str, run_dir: Path, trees: list[list[str]
 def run_tree(repo_path: Path, commit: str, run_dir: Path, jobs: list[str]) -> bool:
     """Inside a tree's venv: run the given jobs (one tree) in dependency order."""
     context = Context(
-        repo_path=repo_path, commit=commit, file_store=_fresh_file_store(run_dir / "files" / _tree_name(jobs))
+        repo_path=repo_path, commit=commit, file_store=_fresh_file_store(run_dir / RUN_FILES_DIR / _tree_name(jobs))
     )
     try:
         load_pipeline(repo_path)
@@ -133,7 +149,9 @@ def run_job(repo_path: Path, commit: str, run_dir: Path | None = None) -> bool:
     `run_dir` (default: next to the checkout) holds the per-run `workspaces/` and `venvs/`.
     """
     run_dir = run_dir if run_dir is not None else repo_path.parent
-    context = Context(repo_path=repo_path, commit=commit, file_store=_fresh_file_store(run_dir / "files" / "hooks"))
+    context = Context(
+        repo_path=repo_path, commit=commit, file_store=_fresh_file_store(run_dir / RUN_FILES_DIR / RUN_HOOKS_STORE)
+    )
     success = True
     try:
         load_pipeline(repo_path)
@@ -144,19 +162,19 @@ def run_job(repo_path: Path, commit: str, run_dir: Path | None = None) -> bool:
         success = False
     finally:
         default_registry.dispatch(
-            context, Hook(HookType.JOB_FINISHED, Payload(status="success" if success else "failed"))
+            context, Hook(HookType.JOB_FINISHED, Payload(status=RUN_STATUS_SUCCESS if success else RUN_STATUS_FAILED))
         )
     return success
 
 
 def bootstrap(repo_path: Path, commit: str, run_dir: Path) -> bool:
     """Run the supervisor in the project's "run" venv, so ci.py can import the project's dependencies."""
-    venv_dir = run_dir / "venvs" / RUN_VENV
-    logger = logging.getLogger("pyci")
+    venv_dir = run_dir / RUN_VENVS_DIR / RUN_VENV
+    logger = logging.getLogger(LOGGER_FRAMEWORK)
     logger.info("Preparing the run environment for commit %s", commit)
     try:
         python = ensure_venv(venv_dir, repo_path)
-        command = [str(python), "-m", "pyci.runner.worker", "--supervised", str(repo_path), commit, str(run_dir)]
+        command = [str(python), "-m", WORKER_MODULE, WORKER_FLAG_SUPERVISED, str(repo_path), commit, str(run_dir)]
         logger.info("Starting the run in %s", venv_dir)
         return subprocess.run(command, cwd=repo_path, env=_venv_environment(venv_dir, run_dir)).returncode == 0
     except Exception:
@@ -165,13 +183,17 @@ def bootstrap(repo_path: Path, commit: str, run_dir: Path) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    parser = argparse.ArgumentParser(prog="pyci.runner.worker")
+    logging.basicConfig(level=logging.INFO, format=WORKER_LOG_FORMAT)
+    parser = argparse.ArgumentParser(prog=WORKER_MODULE)
     parser.add_argument("repo_path")
     parser.add_argument("commit")
     parser.add_argument("run_dir", nargs="?")
-    parser.add_argument("--jobs", help="comma-separated job tree to run in this process (set by the worker itself)")
-    parser.add_argument("--supervised", action="store_true", help="already inside the run venv (set by the worker)")
+    parser.add_argument(
+        WORKER_FLAG_JOBS, help="comma-separated job tree to run in this process (set by the worker itself)"
+    )
+    parser.add_argument(
+        WORKER_FLAG_SUPERVISED, action="store_true", help="already inside the run venv (set by the worker)"
+    )
     args = parser.parse_args(argv)
     sys.path.insert(0, args.repo_path)
     repo_path = Path(args.repo_path)

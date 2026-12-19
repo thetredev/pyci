@@ -5,8 +5,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
-RUN_DIR_ENV = "PYCI_RUN_DIR"
-"""Set by the runner for every process of a run: `<builds_dir>/<runner>/<commit>`, the only tree `command` runs in."""
+from pyci.constants import COMMAND_RUN_DIR_ENV
 
 
 def command(*args: str, cwd: str | os.PathLike[str] | None = None) -> None:
@@ -22,7 +21,7 @@ def command(*args: str, cwd: str | os.PathLike[str] | None = None) -> None:
     sandboxed and may touch any path the runner's user can.
     """
     directory = Path(cwd if cwd is not None else Path.cwd()).resolve()
-    root = os.environ.get(RUN_DIR_ENV)
+    root = os.environ.get(COMMAND_RUN_DIR_ENV)
     if root is not None and not directory.is_relative_to(Path(root).resolve()):
         raise ValueError(f"{os.fspath(directory)!r} is outside the run directory {root!r}")
     cmd = shlex.split(" ".join(args))  # sanitize command: quotes group words, extra spaces vanish

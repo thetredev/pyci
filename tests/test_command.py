@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 import pyci
-from pyci.command import RUN_DIR_ENV
+from pyci.constants import COMMAND_RUN_DIR_ENV, RUN_REPO_DIR
 
 
 def test_command_joins_and_splits_arguments(tmp_path: Path) -> None:
@@ -45,20 +45,20 @@ def test_command_raises_on_failure() -> None:
 
 def test_command_rejects_cwd_outside_run_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run_dir = tmp_path / "run"
-    (run_dir / "repo").mkdir(parents=True)
-    monkeypatch.setenv(RUN_DIR_ENV, str(run_dir))
+    (run_dir / RUN_REPO_DIR).mkdir(parents=True)
+    monkeypatch.setenv(COMMAND_RUN_DIR_ENV, str(run_dir))
 
     with pytest.raises(ValueError, match="outside the run directory"):
         pyci.command(sys.executable, "-c", "0", cwd=tmp_path)
     with pytest.raises(ValueError, match="outside the run directory"):
-        pyci.command(sys.executable, "-c", "0", cwd=run_dir / "repo" / ".." / "..")
+        pyci.command(sys.executable, "-c", "0", cwd=run_dir / RUN_REPO_DIR / ".." / "..")
 
 
 def test_command_rejects_symlink_out_of_run_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     (run_dir / "escape").symlink_to(tmp_path)
-    monkeypatch.setenv(RUN_DIR_ENV, str(run_dir))
+    monkeypatch.setenv(COMMAND_RUN_DIR_ENV, str(run_dir))
 
     with pytest.raises(ValueError, match="outside the run directory"):
         pyci.command(sys.executable, "-c", "0", cwd=run_dir / "escape")
@@ -66,7 +66,7 @@ def test_command_rejects_symlink_out_of_run_dir(tmp_path: Path, monkeypatch: pyt
 
 def test_command_allows_cwd_inside_run_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "repo").mkdir()
-    monkeypatch.setenv(RUN_DIR_ENV, str(tmp_path))
+    monkeypatch.setenv(COMMAND_RUN_DIR_ENV, str(tmp_path))
 
     pyci.command(sys.executable, "-c", shlex.quote("open('ok','w')"), cwd=tmp_path / "repo")
 
@@ -76,7 +76,7 @@ def test_command_allows_cwd_inside_run_dir(tmp_path: Path, monkeypatch: pytest.M
 def test_command_checks_the_process_cwd_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    monkeypatch.setenv(RUN_DIR_ENV, str(run_dir))
+    monkeypatch.setenv(COMMAND_RUN_DIR_ENV, str(run_dir))
     monkeypatch.chdir(tmp_path)
 
     with pytest.raises(ValueError, match="outside the run directory"):

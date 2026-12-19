@@ -7,17 +7,22 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from pyci.constants import GIT_DIR_NAME, GIT_EXECUTABLE, GIT_FETCH_HEAD, GIT_REMOTE_ORIGIN
 from pyci.git_settings import GitStrategy, ResolvedGitSettings, SubmoduleStrategy
 
 
 def _git(args: list[str], cwd: Path) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True)
+    subprocess.run([GIT_EXECUTABLE, *args], cwd=cwd, check=True)
 
 
 def origin_url(repo_path: Path) -> str:
     """The URL the shared checkout was cloned from."""
     result = subprocess.run(
-        ["git", "remote", "get-url", "origin"], cwd=repo_path, check=True, capture_output=True, text=True
+        [GIT_EXECUTABLE, "remote", "get-url", GIT_REMOTE_ORIGIN],
+        cwd=repo_path,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return result.stdout.strip()
 
@@ -27,13 +32,13 @@ def _depth_args(depth: int | None) -> list[str]:
 
 
 def _fetch_commit(workspace: Path, url: str, commit: str, depth: int | None) -> None:
-    if not (workspace / ".git").exists():
+    if not (workspace / GIT_DIR_NAME).exists():
         workspace.mkdir(parents=True, exist_ok=True)
         _git(["init", "--quiet"], workspace)
-        _git(["remote", "add", "origin", url], workspace)
-    _git(["remote", "set-url", "origin", url], workspace)
-    _git(["fetch", "--quiet", *_depth_args(depth), "origin", commit], workspace)
-    _git(["checkout", "--quiet", "--force", "--detach", "FETCH_HEAD"], workspace)
+        _git(["remote", "add", GIT_REMOTE_ORIGIN, url], workspace)
+    _git(["remote", "set-url", GIT_REMOTE_ORIGIN, url], workspace)
+    _git(["fetch", "--quiet", *_depth_args(depth), GIT_REMOTE_ORIGIN, commit], workspace)
+    _git(["checkout", "--quiet", "--force", "--detach", GIT_FETCH_HEAD], workspace)
     _git(["clean", "-ffdxq"], workspace)
 
 

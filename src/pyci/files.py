@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from typing import IO, Any
 
-DEFAULT_MODE = "a+"
+from pyci.constants import FILES_DEFAULT_ENCODING, FILES_DEFAULT_MODE
 
 
 class FileStore:
@@ -24,7 +24,7 @@ class FileStore:
             raise ValueError(f"{os.fspath(name)!r} is outside the file store")
         return target
 
-    def open(self, name: str | os.PathLike[str], mode: str = DEFAULT_MODE, **kwargs: Any) -> IO[Any]:
+    def open(self, name: str | os.PathLike[str], mode: str = FILES_DEFAULT_MODE, **kwargs: Any) -> IO[Any]:
         """Open a stored file like the builtin `open`, creating it (and its directories) when writing.
 
         The default mode `"a+"` lets the same call both write and read: it creates a missing file, writes
@@ -35,8 +35,8 @@ class FileStore:
         if mode != "r" and mode != "rb":
             target.parent.mkdir(parents=True, exist_ok=True)
         if "b" not in mode:
-            kwargs.setdefault("encoding", "utf-8")
+            kwargs.setdefault("encoding", FILES_DEFAULT_ENCODING)
         handle = open(target, mode, **kwargs)  # noqa: SIM115 - the caller owns and closes the handle
-        if mode == DEFAULT_MODE:
+        if mode == FILES_DEFAULT_MODE:
             handle.seek(0)
         return handle

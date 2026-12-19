@@ -4,7 +4,22 @@ import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-DEFAULT_CONFIG_PATH = Path("config.toml")
+from pyci.constants import (
+    CONFIG_DEFAULT_BRANCH,
+    CONFIG_DEFAULT_BUILDS_DIR,
+    CONFIG_DEFAULT_CHECK_INTERVAL,
+    CONFIG_DEFAULT_CONCURRENT,
+    CONFIG_DEFAULT_EXECUTOR,
+    CONFIG_KEY_BRANCH,
+    CONFIG_KEY_BUILDS_DIR,
+    CONFIG_KEY_CHECK_INTERVAL,
+    CONFIG_KEY_CONCURRENT,
+    CONFIG_KEY_EXECUTOR,
+    CONFIG_KEY_NAME,
+    CONFIG_KEY_RUNNERS,
+    CONFIG_KEY_URL,
+    CONFIG_RUNNER_TABLE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,15 +28,15 @@ class RunnerConfig:
 
     name: str
     url: str
-    branch: str = "main"
-    executor: str = "local"
+    branch: str = CONFIG_DEFAULT_BRANCH
+    executor: str = CONFIG_DEFAULT_EXECUTOR
 
 
 @dataclass(frozen=True, slots=True)
 class Config:
-    concurrent: int = 1
-    check_interval: float = 3.0
-    builds_dir: Path = Path("builds")
+    concurrent: int = CONFIG_DEFAULT_CONCURRENT
+    check_interval: float = CONFIG_DEFAULT_CHECK_INTERVAL
+    builds_dir: Path = CONFIG_DEFAULT_BUILDS_DIR
     runners: list[RunnerConfig] = field(default_factory=list)
 
 
@@ -30,10 +45,10 @@ def load_config(path: Path) -> Config:
         return Config()
     data = tomllib.loads(path.read_text())
     return Config(
-        concurrent=data.get("concurrent", 1),
-        check_interval=data.get("check_interval", 3.0),
-        builds_dir=Path(data.get("builds_dir", "builds")),
-        runners=[RunnerConfig(**entry) for entry in data.get("runners", [])],
+        concurrent=data.get(CONFIG_KEY_CONCURRENT, CONFIG_DEFAULT_CONCURRENT),
+        check_interval=data.get(CONFIG_KEY_CHECK_INTERVAL, CONFIG_DEFAULT_CHECK_INTERVAL),
+        builds_dir=Path(data.get(CONFIG_KEY_BUILDS_DIR, CONFIG_DEFAULT_BUILDS_DIR)),
+        runners=[RunnerConfig(**entry) for entry in data.get(CONFIG_KEY_RUNNERS, [])],
     )
 
 
@@ -43,18 +58,18 @@ def _quote(value: str) -> str:
 
 def save_config(config: Config, path: Path) -> None:
     lines = [
-        f"concurrent = {config.concurrent}",
-        f"check_interval = {config.check_interval}",
-        f"builds_dir = {_quote(str(config.builds_dir))}",
+        f"{CONFIG_KEY_CONCURRENT} = {config.concurrent}",
+        f"{CONFIG_KEY_CHECK_INTERVAL} = {config.check_interval}",
+        f"{CONFIG_KEY_BUILDS_DIR} = {_quote(str(config.builds_dir))}",
     ]
     for runner in config.runners:
         lines += [
             "",
-            "[[runners]]",
-            f"name = {_quote(runner.name)}",
-            f"url = {_quote(runner.url)}",
-            f"branch = {_quote(runner.branch)}",
-            f"executor = {_quote(runner.executor)}",
+            CONFIG_RUNNER_TABLE,
+            f"{CONFIG_KEY_NAME} = {_quote(runner.name)}",
+            f"{CONFIG_KEY_URL} = {_quote(runner.url)}",
+            f"{CONFIG_KEY_BRANCH} = {_quote(runner.branch)}",
+            f"{CONFIG_KEY_EXECUTOR} = {_quote(runner.executor)}",
         ]
     path.write_text("\n".join(lines) + "\n")
 

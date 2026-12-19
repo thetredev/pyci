@@ -4,9 +4,10 @@ from pathlib import Path
 
 import pytest
 
+from pyci.constants import CONFIG_DEFAULT_BUILDS_DIR, LOCK_FILE, RUN_LOG_FILE
 from pyci.runner.config import RunnerConfig
 from pyci.runner.executors import LocalExecutor
-from pyci.runner.lock import LOCK_FILE, try_commit_lock
+from pyci.runner.lock import try_commit_lock
 from pyci.runner.poller import Job
 
 
@@ -68,11 +69,11 @@ def executor_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def test_executor_skips_a_commit_that_is_already_running(tmp_path: Path, executor_calls: list[str]) -> None:
-    executor = LocalExecutor(tmp_path / "builds")
+    executor = LocalExecutor(tmp_path / CONFIG_DEFAULT_BUILDS_DIR)
     job = Job(RunnerConfig("app", "unused"), "abc")
-    run_dir = tmp_path / "builds" / "app" / "abc"
+    run_dir = tmp_path / CONFIG_DEFAULT_BUILDS_DIR / "app" / "abc"
     run_dir.mkdir(parents=True)
-    (run_dir / "job.log").write_text("output of the running job")
+    (run_dir / RUN_LOG_FILE).write_text("output of the running job")
     with try_commit_lock(run_dir):
         result = executor.run(job)
     assert result.skipped
@@ -81,13 +82,13 @@ def test_executor_skips_a_commit_that_is_already_running(tmp_path: Path, executo
     assert "'app'" in result.reason
     assert "abc" in result.reason
     assert "already in progress" in result.reason
-    assert result.log_path == run_dir / "job.log"
+    assert result.log_path == run_dir / RUN_LOG_FILE
     assert result.log_path.read_text() == "output of the running job"  # not truncated
     assert executor_calls == []
 
 
 def test_executor_runs_the_same_commit_again_after_the_first_run(tmp_path: Path, executor_calls: list[str]) -> None:
-    executor = LocalExecutor(tmp_path / "builds")
+    executor = LocalExecutor(tmp_path / CONFIG_DEFAULT_BUILDS_DIR)
     job = Job(RunnerConfig("app", "unused"), "abc")
     first = executor.run(job)
     second = executor.run(job)
@@ -99,7 +100,7 @@ def test_executor_runs_the_same_commit_again_after_the_first_run(tmp_path: Path,
 def test_concurrent_runs_of_one_commit_run_once_and_skip_the_rest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    executor = LocalExecutor(tmp_path / "builds")
+    executor = LocalExecutor(tmp_path / CONFIG_DEFAULT_BUILDS_DIR)
     job = Job(RunnerConfig("app", "unused"), "abc")
     running = threading.Event()
     release = threading.Event()

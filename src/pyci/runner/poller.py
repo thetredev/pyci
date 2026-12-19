@@ -6,10 +6,11 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
+from pyci.constants import LOGGER_RUNNER
 from pyci.runner.config import Config, RunnerConfig
 from pyci.runner.git import remote_head
 
-logger = logging.getLogger("pyci.runner")
+logger = logging.getLogger(LOGGER_RUNNER)
 
 
 @dataclass(frozen=True, slots=True)

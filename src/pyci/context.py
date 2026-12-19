@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from pyci.constants import LOGGER_FRAMEWORK
 from pyci.files import FileStore
 
 
@@ -20,7 +21,7 @@ class Context:
     repo_path: Path
     commit: str
     variables: dict[str, str] = field(default_factory=dict)
-    logger: logging.Logger = field(default_factory=lambda: logging.getLogger("pyci"))
+    logger: logging.Logger = field(default_factory=lambda: logging.getLogger(LOGGER_FRAMEWORK))
     shared: SharedState = field(default_factory=SharedState, repr=False)
     file_store: FileStore | None = None
 

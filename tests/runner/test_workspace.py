@@ -3,13 +3,16 @@ from pathlib import Path
 
 import pytest
 
+from pyci.constants import GIT_DIR_NAME, GIT_EXECUTABLE
 from pyci.git_settings import GitStrategy, ResolvedGitSettings, SubmoduleStrategy
 from pyci.runner.workspace import origin_url, prepare_workspace
 
 
 def git(path: Path, *args: str) -> str:
     env = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"]
-    return subprocess.run(["git", *env, *args], cwd=path, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(
+        [GIT_EXECUTABLE, *env, *args], cwd=path, check=True, capture_output=True, text=True
+    ).stdout.strip()
 
 
 def commit_file(repo: Path, name: str, content: str) -> str:
@@ -47,7 +50,7 @@ def settings(
 
 def test_origin_url(tmp_path: Path, origin: Path) -> None:
     clone = tmp_path / "clone"
-    subprocess.run(["git", "clone", "--quiet", str(origin), str(clone)], check=True)
+    subprocess.run([GIT_EXECUTABLE, "clone", "--quiet", str(origin), str(clone)], check=True)
     assert origin_url(clone) == str(origin)
 
 
@@ -89,13 +92,13 @@ def test_fetch_reuses_the_workspace_and_updates_it(tmp_path: Path, origin: Path)
     first = git(origin, "rev-parse", "HEAD")
     prepare_workspace(workspace, settings(strategy=GitStrategy.FETCH), str(origin), first)
     (workspace / "untracked.txt").write_text("x")
-    (workspace / ".git" / "marker").write_text("kept")
+    (workspace / GIT_DIR_NAME / "marker").write_text("kept")
     second = commit_file(origin, "three.txt", "3")
     prepare_workspace(workspace, settings(strategy=GitStrategy.FETCH), str(origin), second)
     assert git(workspace, "rev-parse", "HEAD") == second
     assert (workspace / "three.txt").exists()
     assert not (workspace / "untracked.txt").exists()  # cleaned like GitLab's default
-    assert (workspace / ".git" / "marker").exists()  # but the repository was reused, not recloned
+    assert (workspace / GIT_DIR_NAME / "marker").exists()  # but the repository was reused, not recloned
 
 
 def test_none_keeps_the_workspace_untouched(tmp_path: Path) -> None:

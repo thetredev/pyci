@@ -11,7 +11,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
-LOCK_FILE = "run.lock"
+from pyci.constants import LOCK_FILE
 
 
 @contextmanager

@@ -4,6 +4,23 @@ from pathlib import Path
 import pytest
 
 from pyci import default_registry
+from pyci.constants import (
+    COMMAND_RUN_DIR_ENV,
+    CONFIG_DEFAULT_BUILDS_DIR,
+    GIT_EXECUTABLE,
+    RUN_FILES_DIR,
+    RUN_REPO_DIR,
+    RUN_STATUS_FAILED,
+    RUN_STATUS_SUCCESS,
+    RUN_TREE_PREFIX,
+    RUN_VENV,
+    RUN_VENVS_DIR,
+    RUN_WORKSPACES_DIR,
+    VENV_REQUIREMENTS_FILE,
+    WORKER_FLAG_JOBS,
+    WORKER_FLAG_SUPERVISED,
+    WORKER_PIPELINE_FILE,
+)
 from pyci.git_settings import GitSettings
 from pyci.runner import worker
 from pyci.runner.config import RunnerConfig
@@ -44,12 +61,12 @@ def make_repo(path: Path, ci_source: str | None) -> str:
 
     def git(*args: str) -> str:
         env = ["-c", "user.name=t", "-c", "user.email=t@t"]
-        out = subprocess.run(["git", *env, *args], cwd=path, check=True, capture_output=True)
+        out = subprocess.run([GIT_EXECUTABLE, *env, *args], cwd=path, check=True, capture_output=True)
         return out.stdout.decode().strip()
 
     git("init", "-b", "main")
     if ci_source is not None:
-        (path / "ci.py").write_text(ci_source)
+        (path / WORKER_PIPELINE_FILE).write_text(ci_source)
     git("add", "-A")
     git("commit", "--allow-empty", "-m", "init")
     return git("rev-parse", "HEAD")
@@ -60,14 +77,14 @@ def test_run_job_success(tmp_path: Path) -> None:
     make_repo(repo, PASSING)
     assert worker.run_job(repo, "abc")
     assert (repo / "marker.txt").read_text() == "abc"
-    assert (repo / "status.txt").read_text() == "success"
+    assert (repo / "status.txt").read_text() == RUN_STATUS_SUCCESS
 
 
 def test_run_job_failure_still_fires_job_finished(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     make_repo(repo, FAILING)
     assert not worker.run_job(repo, "abc")
-    assert (repo / "status.txt").read_text() == "failed"
+    assert (repo / "status.txt").read_text() == RUN_STATUS_FAILED
 
 
 def test_missing_ci_py_fails(tmp_path: Path) -> None:
@@ -85,17 +102,17 @@ def test_local_executor_end_to_end(tmp_path: Path, source: str | None, expected:
     origin = tmp_path / "origin"
     commit = make_repo(origin, source)
     job = Job(RunnerConfig("app", str(origin)), commit)
-    result = LocalExecutor(tmp_path / "builds").run(job)
+    result = LocalExecutor(tmp_path / CONFIG_DEFAULT_BUILDS_DIR).run(job)
     assert result.success is expected
     assert result.log_path.exists()
     if source is PASSING:
-        marker = tmp_path / "builds" / "app" / commit / "repo" / "marker.txt"
+        marker = tmp_path / CONFIG_DEFAULT_BUILDS_DIR / "app" / commit / RUN_REPO_DIR / "marker.txt"
         assert marker.read_text() == commit
 
 
 def test_local_executor_reports_clone_failure(tmp_path: Path) -> None:
     job = Job(RunnerConfig("app", str(tmp_path / "missing")), "abc")
-    assert not LocalExecutor(tmp_path / "builds").run(job).success
+    assert not LocalExecutor(tmp_path / CONFIG_DEFAULT_BUILDS_DIR).run(job).success
 
 
 GIT_JOBS = """
@@ -126,9 +143,9 @@ def emptied(ctx):
 def test_run_job_prepares_workspaces_for_jobs_with_git_settings(tmp_path: Path) -> None:
     origin = tmp_path / "origin"
     commit = make_repo(origin, GIT_JOBS)
-    repo = tmp_path / "builds" / "app" / commit / "repo"
-    subprocess.run(["git", "clone", "--quiet", str(origin), str(repo)], check=True)
-    workspaces = tmp_path / "workspaces"
+    repo = tmp_path / CONFIG_DEFAULT_BUILDS_DIR / "app" / commit / RUN_REPO_DIR
+    subprocess.run([GIT_EXECUTABLE, "clone", "--quiet", str(origin), str(repo)], check=True)
+    workspaces = tmp_path / RUN_WORKSPACES_DIR
     assert worker.run_job(repo, commit, tmp_path)
     assert (workspaces / "default_tree" / "default.txt").read_text() == "fetched"
     assert not (repo / "default.txt").exists()
@@ -140,18 +157,20 @@ def test_worker_main_accepts_workspaces_dir(tmp_path: Path) -> None:
     origin = tmp_path / "origin"
     commit = make_repo(origin, GIT_JOBS)
     repo = tmp_path / "repo"
-    subprocess.run(["git", "clone", "--quiet", str(origin), str(repo)], check=True)
+    subprocess.run([GIT_EXECUTABLE, "clone", "--quiet", str(origin), str(repo)], check=True)
     assert worker.main([str(repo), commit, str(tmp_path / "run")]) == 0
-    assert (tmp_path / "run" / "workspaces" / "cloned").is_dir()
+    assert (tmp_path / "run" / RUN_WORKSPACES_DIR / "cloned").is_dir()
 
 
 def test_local_executor_runs_git_jobs_end_to_end(tmp_path: Path) -> None:
     origin = tmp_path / "origin"
     commit = make_repo(origin, GIT_JOBS)
     job = Job(RunnerConfig("app", str(origin)), commit)
-    result = LocalExecutor(tmp_path / "builds").run(job)
+    result = LocalExecutor(tmp_path / CONFIG_DEFAULT_BUILDS_DIR).run(job)
     assert result.success, result.log_path.read_text()
-    assert (tmp_path / "builds" / "app" / commit / "workspaces" / "cloned" / "marker.txt").exists()
+    assert (
+        tmp_path / CONFIG_DEFAULT_BUILDS_DIR / "app" / commit / RUN_WORKSPACES_DIR / "cloned" / "marker.txt"
+    ).exists()
 
 
 TREES = """
@@ -176,16 +195,16 @@ def d(ctx): record(ctx, "d")
 
 
 def test_each_job_tree_runs_in_its_own_venv(tmp_path: Path) -> None:
-    repo = tmp_path / "builds" / "app" / "abc" / "repo"
+    repo = tmp_path / CONFIG_DEFAULT_BUILDS_DIR / "app" / "abc" / RUN_REPO_DIR
     make_repo(tmp_path / "origin", TREES)
-    subprocess.run(["git", "clone", "--quiet", str(tmp_path / "origin"), str(repo)], check=True)
+    subprocess.run([GIT_EXECUTABLE, "clone", "--quiet", str(tmp_path / "origin"), str(repo)], check=True)
     assert worker.run_job(repo, "abc", repo.parent)
     prefixes = {name: (repo / f"{name}.prefix").read_text() for name in "abcd"}
     assert prefixes["a"] == prefixes["b"]  # a tree shares its venv
     assert len({prefixes["a"], prefixes["c"], prefixes["d"]}) == 3  # other trees get their own
-    venvs = repo.parent / "venvs"
-    assert sorted(entry.name for entry in venvs.iterdir()) == ["tree-a", "tree-c", "tree-d"]
-    assert {Path(prefix) for prefix in prefixes.values()} == {venvs / f"tree-{name}" for name in "acd"}
+    venvs = repo.parent / RUN_VENVS_DIR
+    assert sorted(entry.name for entry in venvs.iterdir()) == [f"{RUN_TREE_PREFIX}{name}" for name in "acd"]
+    assert {Path(prefix) for prefix in prefixes.values()} == {venvs / f"{RUN_TREE_PREFIX}{name}" for name in "acd"}
 
 
 def test_a_failing_tree_does_not_stop_the_others(tmp_path: Path) -> None:
@@ -231,7 +250,7 @@ def test_run_tree_reports_a_failure(tmp_path: Path) -> None:
 def test_worker_main_runs_a_single_tree(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     make_repo(repo, TREES)
-    assert worker.main(["--jobs", "c", str(repo), "abc", str(tmp_path)]) == 0
+    assert worker.main([WORKER_FLAG_JOBS, "c", str(repo), "abc", str(tmp_path)]) == 0
     assert (repo / "c.prefix").exists()
     assert not (repo / "d.prefix").exists()
 
@@ -240,9 +259,9 @@ def test_run_tree_prepares_workspaces_under_the_run_dir(tmp_path: Path) -> None:
     origin = tmp_path / "origin"
     commit = make_repo(origin, GIT_JOBS)
     repo = tmp_path / "repo"
-    subprocess.run(["git", "clone", "--quiet", str(origin), str(repo)], check=True)
+    subprocess.run([GIT_EXECUTABLE, "clone", "--quiet", str(origin), str(repo)], check=True)
     assert worker.run_tree(repo, commit, tmp_path / "run", ["emptied"])
-    assert (tmp_path / "run" / "workspaces" / "emptied").is_dir()
+    assert (tmp_path / "run" / RUN_WORKSPACES_DIR / "emptied").is_dir()
 
 
 FILES = """
@@ -280,15 +299,15 @@ def test_files_are_shared_within_a_tree_only(tmp_path: Path) -> None:
     assert worker.run_job(repo, "abc", tmp_path)
     assert (repo / "y.txt").read_text() == "test"  # x -> y: same tree
     assert (repo / "other.txt").read_text() == "False"  # another tree has its own store
-    assert (tmp_path / "files" / "tree-x" / "abc.txt").read_text() == "test"
-    assert not (tmp_path / "files" / "tree-other" / "abc.txt").exists()
+    assert (tmp_path / RUN_FILES_DIR / f"{RUN_TREE_PREFIX}x" / "abc.txt").read_text() == "test"
+    assert not (tmp_path / RUN_FILES_DIR / f"{RUN_TREE_PREFIX}other" / "abc.txt").exists()
     assert (repo / "hook.txt").read_text() == "hello"  # job_started -> job_finished hooks share one too
 
 
 def test_rerunning_a_commit_starts_with_empty_stores(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     make_repo(repo, FILES)
-    stale = tmp_path / "files" / "tree-x"
+    stale = tmp_path / RUN_FILES_DIR / f"{RUN_TREE_PREFIX}x"
     stale.mkdir(parents=True)
     (stale / "abc.txt").write_text("stale from an earlier run")
     assert worker.run_job(repo, "abc", tmp_path)
@@ -308,10 +327,10 @@ def test(ctx):
 def test_ci_py_can_import_requirements_txt_packages_at_module_level(tmp_path: Path, demo_wheel: Path) -> None:
     repo = tmp_path / "repo"
     make_repo(repo, DEPENDENT)
-    (repo / "requirements.txt").write_text(f"{demo_wheel}\n")
+    (repo / VENV_REQUIREMENTS_FILE).write_text(f"{demo_wheel}\n")
     assert worker.main([str(repo), "abc", str(tmp_path / "run")]) == 0
     assert (repo / "value.txt").read_text() == "42"
-    assert (tmp_path / "run" / "venvs" / "run").is_dir()
+    assert (tmp_path / "run" / RUN_VENVS_DIR / RUN_VENV).is_dir()
 
 
 def test_bootstrap_failure_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -325,23 +344,25 @@ def test_bootstrap_failure_is_reported(tmp_path: Path, monkeypatch: pytest.Monke
 def test_supervised_flag_runs_in_this_process(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     make_repo(repo, PASSING)
-    assert worker.main(["--supervised", str(repo), "abc", str(tmp_path / "run")]) == 0
-    assert not (tmp_path / "run" / "venvs" / "run").exists()
+    assert worker.main([WORKER_FLAG_SUPERVISED, str(repo), "abc", str(tmp_path / "run")]) == 0
+    assert not (tmp_path / "run" / RUN_VENVS_DIR / RUN_VENV).exists()
 
 
 def test_job_log_contains_the_preparation_steps(tmp_path: Path, demo_wheel: Path) -> None:
     source = tmp_path / "source"
     commit = make_repo(source, DEPENDENT)
-    (source / "requirements.txt").write_text(f"{demo_wheel}\n")
-    subprocess.run(["git", "add", "-A"], cwd=source, check=True)
+    (source / VENV_REQUIREMENTS_FILE).write_text(f"{demo_wheel}\n")
+    subprocess.run([GIT_EXECUTABLE, "add", "-A"], cwd=source, check=True)
     subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "requirements"], cwd=source, check=True
+        [GIT_EXECUTABLE, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "requirements"],
+        cwd=source,
+        check=True,
     )
     commit = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=source, check=True, capture_output=True, text=True
+        [GIT_EXECUTABLE, "rev-parse", "HEAD"], cwd=source, check=True, capture_output=True, text=True
     ).stdout.strip()
     job = Job(RunnerConfig(name="r", url=str(source), branch="main"), commit)
-    result = LocalExecutor(tmp_path / "builds").run(job)
+    result = LocalExecutor(tmp_path / CONFIG_DEFAULT_BUILDS_DIR).run(job)
     log = result.log_path.read_text()
     assert result.success, log
     steps = [
@@ -363,6 +384,6 @@ def test_worker_environment_names_the_run_directory(tmp_path: Path) -> None:
     run_dir = tmp_path / "run"
     run_dir.mkdir()
 
-    environment = worker._venv_environment(run_dir / "venvs" / "run", run_dir)
+    environment = worker._venv_environment(run_dir / RUN_VENVS_DIR / RUN_VENV, run_dir)
 
-    assert environment["PYCI_RUN_DIR"] == str(run_dir.resolve())
+    assert environment[COMMAND_RUN_DIR_ENV] == str(run_dir.resolve())

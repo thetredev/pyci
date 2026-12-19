@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, overload
 
+from pyci.constants import REGISTRY_EXTRA_THREADS, REGISTRY_MAX_THREADS
 from pyci.context import Context
 from pyci.dependency import Dependency, JobFunction, NeedState
 from pyci.git_settings import (
@@ -311,7 +312,7 @@ class Registry:
         running: dict[Future[None], str] = {}
         failure: BaseException | None = None
 
-        limit = max_workers or min(32, (os.cpu_count() or 1) + 4)
+        limit = max_workers or min(REGISTRY_MAX_THREADS, (os.cpu_count() or 1) + REGISTRY_EXTRA_THREADS)
         with ThreadPoolExecutor(max_workers=limit) as pool:
             while pending or running:
                 ready = self._settle(pending, dependencies, outcomes)

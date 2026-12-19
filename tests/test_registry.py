@@ -18,6 +18,7 @@ from pyci import (
     failed,
     succeeded,
 )
+from pyci.constants import LOGGER_FRAMEWORK, RUN_STATUS_SUCCESS
 from pyci.registry import JobFunction
 
 
@@ -260,7 +261,7 @@ def test_job_start_and_finish_are_logged(context: Context, caplog: pytest.LogCap
     def bad(ctx: Context) -> None:
         raise RuntimeError
 
-    with caplog.at_level(logging.INFO, logger="pyci"), pytest.raises(RuntimeError):
+    with caplog.at_level(logging.INFO, logger=LOGGER_FRAMEWORK), pytest.raises(RuntimeError):
         registry.run_jobs(context)
     messages = [record.getMessage() for record in caplog.records]
     assert "Job good started" in messages
@@ -649,11 +650,11 @@ def test_failed_and_succeeded_needs_together_handle_both_outcomes(context: Conte
 
 
 def test_payload_attribute_and_item_access() -> None:
-    hook = Hook(HookType.JOB_FINISHED, Payload(status="success"))
+    hook = Hook(HookType.JOB_FINISHED, Payload(status=RUN_STATUS_SUCCESS))
 
-    assert hook.payload.status == "success"
-    assert hook.payload["status"] == "success"
-    assert hook.payload == {"status": "success"}
+    assert hook.payload.status == RUN_STATUS_SUCCESS
+    assert hook.payload["status"] == RUN_STATUS_SUCCESS
+    assert hook.payload == {"status": RUN_STATUS_SUCCESS}
 
 
 def test_payload_missing_key() -> None:
