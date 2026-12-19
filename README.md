@@ -58,6 +58,56 @@ does *not* fail the run either. A plain `@pyci.job.needs(job)` also needs `job` 
 fails the run, and it always wins: if a job is needed plainly anywhere, its failure fails the run, whatever else
 declares `failed(job)` or `succeeded(job)`. A listening job's own failure counts as usual.
 
+All three kinds of `needs` side by side, on one job:
+
+```python
+@pyci.job
+def deploy(ctx): ...
+
+
+@pyci.job.needs(deploy)
+def smoke_test(ctx): ...  # plain
+
+
+@pyci.job.needs(pyci.succeeded(deploy))
+def announce(ctx): ...  # listens for success
+
+
+@pyci.job.needs(pyci.failed(deploy))
+def rollback(ctx): ...  # listens for failure
+```
+
+```mermaid
+flowchart LR
+    deploy(["deploy"])
+    deploy -->|"needs(deploy)<br/>runs if deploy succeeded"| smoke_test["smoke_test"]
+    deploy -->|"needs(succeeded(deploy))<br/>runs if deploy succeeded"| announce["announce"]
+    deploy -->|"needs(failed(deploy))<br/>runs if deploy failed"| rollback["rollback"]
+    deploy -. "deploy failed" .-> runfails{{"the run fails"}}
+    deploy -. "deploy succeeded" .-> runok{{"the run succeeds"}}
+    rollback -. "rollback failed: handled,<br/>does not change the result" .-> runok
+
+    style runfails fill:#5c1f1f,stroke:#e5534b,color:#fff
+    style runok fill:#1f4d2b,stroke:#3fb950,color:#fff
+```
+
+The dotted edges show the outcome of the run: `deploy` failing is what fails it, because a plain
+`needs(deploy)` is declared. `rollback` exists to handle that failure, so `rollback` failing changes nothing.
+(`smoke_test` and `announce` are ordinary jobs, so they failing after running would fail the run as well.)
+
+What happens when `deploy` ends in either state, if that declaration is the only one on `deploy`:
+
+| Declaration on `deploy` | `deploy` succeeds | `deploy` fails |
+|---|---|---|
+| `needs(deploy)` (plain) | job runs | job is skipped, **run fails** |
+| `needs(succeeded(deploy))` | job runs | job is skipped, run does not fail |
+| `needs(failed(deploy))` | job is skipped | job runs, run does not fail |
+
+When several jobs declare something about the same `deploy`, a plain `needs(deploy)` anywhere wins: `deploy`
+failing then fails the run (so in the example above it does, and `rollback` still runs). Without a plain
+need (only `succeeded(...)` and/or `failed(...)`), `deploy` failing is treated as handled. A job that is itself
+skipped (because something it needs did not end in the required state) never runs and does not fail the run.
+
 After the first failure no new job starts (except handlers as above), running jobs finish, and the run fails. An unknown
 dependency, a cycle or a duplicate job name fails the run (`pyci.DependencyError` / `ValueError`).
 
@@ -87,6 +137,28 @@ def c(ctx): ...  # tree 2
 @pyci.job
 def d(ctx): ...  # tree 3
 ```
+
+```mermaid
+flowchart LR
+    subgraph tree1["tree 1: venvs/tree-a<br/>one process, shared ctx.data"]
+        a["a (failed)"] -->|needs| b["b (skipped)"]
+    end
+    subgraph tree2["tree 2: venvs/tree-c"]
+        c["c (succeeded)"]
+    end
+    subgraph tree3["tree 3: venvs/tree-d"]
+        d["d (succeeded)"]
+    end
+    a -. "a failed: the rest of its tree is skipped,<br/>the other trees keep running" .-> runfails{{"the run fails"}}
+
+    style a fill:#5c1f1f,stroke:#e5534b,color:#fff
+    style runfails fill:#5c1f1f,stroke:#e5534b,color:#fff
+    style c fill:#1f4d2b,stroke:#3fb950,color:#fff
+    style d fill:#1f4d2b,stroke:#3fb950,color:#fff
+```
+
+The trees run in parallel and share nothing. Here `a` fails, so `b` never starts, but `c` and `d` run to the end;
+the run still fails because a tree failed.
 
 - The venv is made with `uv` (so `uv` must be on the runner's `PATH`): `uv sync` when the repository has a
   `pyproject.toml` (its dependencies end up in the venv), a bare `uv venv` otherwise. A `requirements.txt` next
