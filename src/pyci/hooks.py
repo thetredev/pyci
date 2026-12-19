@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 
 class HookType(StrEnum):
@@ -11,7 +12,24 @@ class HookType(StrEnum):
     JOB_FINISHED = "job_finished"
 
 
+class Payload(dict[str, Any]):
+    """A `dict` whose keys are also readable as attributes: `payload.status` is `payload["status"]`.
+
+    Lookup is plain `dict` access (no copying, no wrapping), so it costs next to nothing. A missing key raises
+    `AttributeError` for attribute access and `KeyError` for subscripting. Attributes are read-only: build a new
+    payload instead of assigning.
+    """
+
+    __slots__ = ()
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(f"payload has no key {name!r}") from None
+
+
 @dataclass(frozen=True, slots=True)
 class Hook:
     type: HookType
-    payload: dict[str, object] = field(default_factory=dict)
+    payload: Payload = field(default_factory=Payload)

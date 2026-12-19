@@ -12,6 +12,7 @@ from pyci import (
     GitStrategy,
     Hook,
     HookType,
+    Payload,
     Registry,
     SubmoduleStrategy,
     failed,
@@ -59,7 +60,7 @@ def test_handler_receives_payload(context: Context) -> None:
     def start(ctx: Context, hook: Hook) -> None:
         seen.append(hook.payload["job"])
 
-    registry.dispatch(context, Hook(HookType.JOB_STARTED, {"job": "42"}))
+    registry.dispatch(context, Hook(HookType.JOB_STARTED, Payload(job="42")))
     assert seen == ["42"]
 
 
@@ -645,3 +646,25 @@ def test_failed_and_succeeded_needs_together_handle_both_outcomes(context: Conte
     _job(registry, calls, "c", [succeeded(a)])
     assert registry.run_jobs(context, max_workers=1) == 1
     assert calls == ["a", "b"]
+
+
+def test_payload_attribute_and_item_access() -> None:
+    hook = Hook(HookType.JOB_FINISHED, Payload(status="success"))
+
+    assert hook.payload.status == "success"
+    assert hook.payload["status"] == "success"
+    assert hook.payload == {"status": "success"}
+
+
+def test_payload_missing_key() -> None:
+    payload = Payload(a=1)
+
+    with pytest.raises(AttributeError, match="no key 'b'"):
+        _ = payload.b
+    with pytest.raises(KeyError):
+        _ = payload["b"]
+
+
+def test_hook_default_payload_is_empty_payload() -> None:
+    assert Hook(HookType.JOB_STARTED).payload == {}
+    assert isinstance(Hook(HookType.JOB_STARTED).payload, Payload)

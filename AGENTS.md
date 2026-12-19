@@ -46,7 +46,7 @@ src/pyci/
   git_settings.py GitStrategy/SubmoduleStrategy (StrEnums), GitSettings (as declared) / ResolvedGitSettings, GitConfig (`pyci.git`) + SubmoduleConfig; validation of depth/constants
   files.py        FileStore: `ctx.files.open` (default mode a+ with seek(0)) / `path`; names must stay inside the root
   dependency.py   `failed(x)` / `succeeded(x)` -> Dependency(job, NeedState): conditional `needs` entries (a plain need is not a Dependency)
-  hooks.py        HookType (StrEnum of lifecycle hook hooks), Hook (frozen dataclass: type, payload)
+  hooks.py        HookType (StrEnum of lifecycle hook hooks), Payload (dict with attribute access, read-only attrs), Hook (frozen dataclass: type, payload)
   context.py      Context handed to every handler/job: repo_path, commit, variables, logger, data (free-form, shared by all jobs of a run; unsynchronised)
   registry.py     Registry: `on` (lifecycle hooks), `job` / `job()` / `job.needs(...)` (JobDecorator) and `needs(...)` (stashes needs on the function, also updates an already registered job) + jobs_in_order (validation, sequential order; DependencyError on unknown/cycle) / run_jobs (thread pool, optional `prepare` for git workspaces, a job starts when its `needs` are done, logs `Job X started/finished`), dispatch; module-level default_registry / on / job / needs
   runner/

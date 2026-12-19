@@ -4,7 +4,7 @@ from pyci.context import Context
 from pyci.dependency import Dependency, NeedState, failed, succeeded
 from pyci.files import FileStore
 from pyci.git_settings import GitStrategy, SubmoduleStrategy
-from pyci.hooks import Hook, HookType
+from pyci.hooks import Hook, HookType, Payload
 from pyci.registry import DependencyError, Handler, Registry, default_registry, git, job, needs, on
 
 __all__ = [
@@ -17,6 +17,7 @@ __all__ = [
     "Hook",
     "HookType",
     "NeedState",
+    "Payload",
     "Registry",
     "SubmoduleStrategy",
     "default_registry",

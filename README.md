@@ -264,9 +264,11 @@ def announce(ctx: Context, hook: Hook) -> None:
 
 @pyci.on(HookType.JOB_FINISHED)
 def report(ctx: Context, hook: Hook) -> None:
-    ctx.logger.info("Pipeline %s at %s", hook.payload["status"], ctx.commit)
+    ctx.logger.info("Pipeline %s at %s", hook.payload.status, ctx.commit)
 ```
 
+`hook.payload` is a `dict` whose keys also work as attributes (`hook.payload.status` and
+`hook.payload["status"]` are the same); a missing key raises `AttributeError` / `KeyError`.
 `job_started` has an empty payload; only `job_finished` carries `status`.
 
 ## Runner
