@@ -49,6 +49,8 @@ def clean_registry():
         default_registry._handlers.clear()
         default_registry._jobs.clear()
         default_registry._job_git.clear()
+        for attribute in ("_job_tags", "_job_images", "_job_uploads", "_job_downloads"):
+            getattr(default_registry, attribute).clear()
         default_registry._git_defaults.value = GitSettings()
 
     reset()

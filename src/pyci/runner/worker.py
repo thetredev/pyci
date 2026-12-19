@@ -6,7 +6,8 @@ as `--supervised`, so that ci.py can import the project's dependencies at module
 imports ci.py to discover the jobs, fires `job_started`, starts one subprocess per job tree and fires
 `job_finished`. Each tree runs in its own venv under `<run_dir>/venvs` as
 `python -m pyci.runner.worker --jobs a,b <repo_path> <commit> <run_dir>`, re-importing ci.py there. All of
-them get the runner's own `pyci` through PYTHONPATH.
+them get the runner's own `pyci` through PYTHONPATH. A job that declares an image is called inside a container
+instead (`--container-job`, see `container.py`); everything else, including the pipeline, runs here.
 """
 
 import argparse
@@ -22,8 +23,14 @@ from pathlib import Path
 from pyci import Context, FileStore, Hook, HookType, Payload, default_registry
 from pyci.constants import (
     COMMAND_RUN_DIR_ENV,
+    CONTAINER_EXECUTORS,
+    ENV_EXECUTOR,
     ENV_PYTHONPATH,
+    ENV_RUNNER_NAME,
+    ENV_TREE_DIR,
     ENV_VIRTUAL_ENV,
+    ENV_VOLUMES,
+    ENV_VOLUMES_SEPARATOR,
     LOGGER_FRAMEWORK,
     RUN_FILES_DIR,
     RUN_HOOKS_STORE,
@@ -33,6 +40,9 @@ from pyci.constants import (
     RUN_VENV,
     RUN_VENVS_DIR,
     RUN_WORKSPACES_DIR,
+    WORKER_FLAG_CONTAINER_JOB,
+    WORKER_FLAG_FILES,
+    WORKER_FLAG_JOB_REPO,
     WORKER_FLAG_JOBS,
     WORKER_FLAG_SUPERVISED,
     WORKER_LOG_FORMAT,
@@ -42,6 +52,8 @@ from pyci.constants import (
 )
 from pyci.git_settings import ResolvedGitSettings
 from pyci.registry import WorkspacePreparer
+from pyci.runner.container import ContainerJobs
+from pyci.runner.coordination import CoordinatorClient, CoordinatorError, coordination_from_environment
 from pyci.runner.venv import ensure_venv, pyci_path_shim
 from pyci.runner.workspace import origin_url, prepare_workspace
 
@@ -92,25 +104,29 @@ def _venv_environment(venv_dir: Path, run_dir: Path) -> dict[str, str]:
     return environment
 
 
+def _run_tree_subprocess(repo_path: Path, commit: str, run_dir: Path, tree: list[str], venv_dir: Path) -> bool:
+    python = ensure_venv(venv_dir, repo_path)
+    environment = _venv_environment(venv_dir, run_dir)
+    command = [
+        str(python),
+        "-m",
+        WORKER_MODULE,
+        WORKER_FLAG_JOBS,
+        ",".join(tree),
+        str(repo_path),
+        commit,
+        str(run_dir),
+    ]
+    logging.getLogger(LOGGER_FRAMEWORK).info("Tree %s: running %s in %s", tree[0], tree, venv_dir)
+    return subprocess.run(command, cwd=repo_path, env=environment).returncode == 0
+
+
 def _run_tree_process(repo_path: Path, commit: str, run_dir: Path, tree: list[str]) -> bool:
-    """Run one job tree in its own venv and process; the venv lives under `run_dir`."""
+    """Run one job tree in its own venv and process."""
     logger = logging.getLogger(LOGGER_FRAMEWORK)
     venv_dir = run_dir / RUN_VENVS_DIR / _tree_name(tree)
     try:
-        python = ensure_venv(venv_dir, repo_path)
-        environment = _venv_environment(venv_dir, run_dir)
-        command = [
-            str(python),
-            "-m",
-            WORKER_MODULE,
-            WORKER_FLAG_JOBS,
-            ",".join(tree),
-            str(repo_path),
-            commit,
-            str(run_dir),
-        ]
-        logger.info("Tree %s: running %s in %s", tree[0], tree, venv_dir)
-        success = subprocess.run(command, cwd=repo_path, env=environment).returncode == 0
+        success = _run_tree_subprocess(repo_path, commit, run_dir, tree, venv_dir)
     except Exception:
         logger.exception("Tree %s failed to start", tree[0])
         return False
@@ -129,18 +145,66 @@ def run_trees(repo_path: Path, commit: str, run_dir: Path, trees: list[list[str]
         raise PipelineError(f"job trees failed: {failed}")
 
 
+def _container_jobs(repo_path: Path, commit: str, run_dir: Path) -> ContainerJobs | None:
+    """How jobs with an image run: in `docker` / `podman` if that is the runner's executor, else not at all."""
+    program = os.environ.get(ENV_EXECUTOR)
+    if program not in CONTAINER_EXECUTORS:
+        return None
+    volumes = [spec for spec in os.environ.get(ENV_VOLUMES, "").split(ENV_VOLUMES_SEPARATOR) if spec]
+    return ContainerJobs(program, os.environ.get(ENV_RUNNER_NAME, ""), repo_path, commit, run_dir, volumes)
+
+
+def run_container_job(repo_path: Path, commit: str, name: str, job_repo: Path, files: Path) -> bool:
+    """Inside a job's container: call the one job `name`, in the job's repo and files, and nothing else."""
+    tree_dir = os.environ.get(ENV_TREE_DIR)
+    context = Context(
+        repo_path=job_repo, commit=commit, file_store=FileStore(files), tree_dir=Path(tree_dir) if tree_dir else None
+    )
+    try:
+        if context.tree_dir is not None:
+            context.tree_dir.mkdir(parents=True, exist_ok=True)  # whichever job of the tree comes first makes it
+        load_pipeline(repo_path)
+        default_registry.call_job(name, context)
+    except Exception:
+        context.logger.exception("Job %s failed in its container", name)
+        return False
+    return True
+
+
 def run_tree(repo_path: Path, commit: str, run_dir: Path, jobs: list[str]) -> bool:
     """Inside a tree's venv: run the given jobs (one tree) in dependency order."""
     context = Context(
         repo_path=repo_path, commit=commit, file_store=_fresh_file_store(run_dir / RUN_FILES_DIR / _tree_name(jobs))
     )
+    containers = _container_jobs(repo_path, commit, run_dir)
     try:
         load_pipeline(repo_path)
-        default_registry.run_jobs(context, prepare=_workspace_preparer(repo_path, commit, run_dir), only=jobs)
+        dispatcher, artifacts = coordination_from_environment(os.environ, commit)
+        default_registry.run_jobs(
+            context,
+            prepare=_workspace_preparer(repo_path, commit, run_dir),
+            only=jobs,
+            dispatcher=dispatcher,
+            artifacts=artifacts,
+            containers=containers,
+        )
     except Exception:
         context.logger.exception("Job tree %s failed", jobs)
         return False
+    finally:
+        if containers is not None:
+            containers.cleanup()
     return True
+
+
+def _announce_failed_run(commit: str) -> None:
+    """Tell the fleet this run failed, so runners that wait for jobs nobody took stop waiting."""
+    dispatcher, _ = coordination_from_environment(os.environ, commit)
+    if isinstance(dispatcher, CoordinatorClient):
+        try:
+            dispatcher.fail_run()
+        except CoordinatorError:
+            logging.getLogger(LOGGER_FRAMEWORK).exception("Could not tell the coordinator that the run failed")
 
 
 def run_job(repo_path: Path, commit: str, run_dir: Path | None = None) -> bool:
@@ -161,6 +225,8 @@ def run_job(repo_path: Path, commit: str, run_dir: Path | None = None) -> bool:
         context.logger.exception("Job failed")
         success = False
     finally:
+        if not success:
+            _announce_failed_run(commit)
         default_registry.dispatch(
             context, Hook(HookType.JOB_FINISHED, Payload(status=RUN_STATUS_SUCCESS if success else RUN_STATUS_FAILED))
         )
@@ -194,10 +260,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         WORKER_FLAG_SUPERVISED, action="store_true", help="already inside the run venv (set by the worker)"
     )
+    parser.add_argument(WORKER_FLAG_CONTAINER_JOB, help="run this one job, inside its container (set by the worker)")
+    parser.add_argument(WORKER_FLAG_JOB_REPO, help="the container job's repo path (set by the worker)")
+    parser.add_argument(WORKER_FLAG_FILES, help="the container job's files directory (set by the worker)")
     args = parser.parse_args(argv)
     sys.path.insert(0, args.repo_path)
     repo_path = Path(args.repo_path)
     run_dir = Path(args.run_dir) if args.run_dir else repo_path.parent
+    if args.container_job:
+        return (
+            0
+            if run_container_job(repo_path, args.commit, args.container_job, Path(args.job_repo), Path(args.files))
+            else 1
+        )
     if args.jobs:
         return 0 if run_tree(repo_path, args.commit, run_dir, args.jobs.split(",")) else 1
     if args.supervised:

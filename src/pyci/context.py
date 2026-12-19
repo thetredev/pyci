@@ -24,6 +24,7 @@ class Context:
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger(LOGGER_FRAMEWORK))
     shared: SharedState = field(default_factory=SharedState, repr=False)
     file_store: FileStore | None = None
+    tree_dir: Path | None = None  # in a job's container: the job tree's directory on the runner's volume, else None
 
     @property
     def data(self) -> Any:

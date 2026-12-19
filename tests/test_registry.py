@@ -1,6 +1,6 @@
 import logging
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +18,9 @@ from pyci import (
     failed,
     succeeded,
 )
+from pyci.artifacts import ArtifactDownload, ArtifactUpload
 from pyci.constants import LOGGER_FRAMEWORK, RUN_STATUS_SUCCESS
-from pyci.registry import JobFunction
+from pyci.registry import ArtifactPlan, JobFunction
 
 
 @pytest.fixture
@@ -669,3 +670,167 @@ def test_payload_missing_key() -> None:
 def test_hook_default_payload_is_empty_payload() -> None:
     assert Hook(HookType.JOB_STARTED).payload == {}
     assert isinstance(Hook(HookType.JOB_STARTED).payload, Payload)
+
+
+def test_tags_and_image_stack_with_other_decorators() -> None:
+    registry = Registry()
+
+    @registry.job.image("alpine:3.25")
+    @registry.job.tags("docker")
+    @registry.job.tags("gpu", "docker")
+    def x(ctx: Context) -> None: ...
+
+    assert registry.job_tags("x") == ("gpu", "docker")  # decorators apply bottom-up
+    assert registry.job_image("x") == "alpine:3.25"
+    assert registry.job_tags("other") == ()
+    assert registry.job_image("other") is None
+    assert [name for name, _ in registry.jobs_in_order()] == ["x"]
+
+
+def test_decorators_chain() -> None:
+    registry = Registry()
+
+    @registry.job.tags("docker-01").image("alpine").artifacts({"abc.zip": ["abc.txt"]})
+    def x(ctx: Context) -> None: ...
+
+    @registry.job.needs(x).artifacts({"abc.zip": ["abc.txt"]}).tags("docker-02")
+    def y(ctx: Context) -> None: ...
+
+    assert registry.job_tags("x") == ("docker-01",)
+    assert registry.job_image("x") == "alpine"
+    assert registry.job_tags("y") == ("docker-02",)
+    assert registry.artifact_plan("x").uploads == (ArtifactUpload("abc.zip", ("abc.txt",)),)
+    assert registry.artifact_plan("y").downloads == (ArtifactDownload("x", "abc.zip", ("abc.txt",)),)
+    assert registry.artifact_plan("y").uploads == ()
+    assert registry.artifact_plan("nothing") == ArtifactPlan()
+
+
+def test_needs_artifacts_then_artifacts_publishes() -> None:
+    registry = Registry()
+
+    @registry.job.artifacts({"a.zip": ["a.txt"]})
+    def x(ctx: Context) -> None: ...
+
+    @registry.job.needs(x).artifacts({"a.zip": ["a.txt"]}).artifacts({"b.zip": ["b.txt"]})
+    def y(ctx: Context) -> None: ...
+
+    assert registry.artifact_plan("y").uploads == (ArtifactUpload("b.zip", ("b.txt",)),)
+    assert registry.artifact_plan("y").downloads == (ArtifactDownload("x", "a.zip", ("a.txt",)),)
+
+
+def test_a_download_comes_from_the_one_needed_job_that_publishes_it() -> None:
+    registry = Registry()
+
+    @registry.job.artifacts({"a.zip": ["a.txt"]})
+    def a(ctx: Context) -> None: ...
+
+    @registry.job.artifacts({"b.zip": ["b.txt"]})
+    def b(ctx: Context) -> None: ...
+
+    @registry.job.needs(a, "b", succeeded(a)).artifacts({"a.zip": ["a.txt"], "b.zip": ["b.txt"]})
+    def c(ctx: Context) -> None: ...
+
+    assert [(d.job, d.name) for d in registry.artifact_plan("c").downloads] == [("a", "a.zip"), ("b", "b.zip")]
+
+
+@pytest.mark.parametrize("sources", [("a",), ("a", "b")])
+def test_a_download_nobody_or_several_publish_is_an_error(sources: tuple[str, ...]) -> None:
+    registry = Registry()
+
+    @registry.job.artifacts({"z.zip": ["a.txt"]} if len(sources) == 2 else {"other.zip": ["a.txt"]})
+    def a(ctx: Context) -> None: ...
+
+    @registry.job.artifacts({"z.zip": ["a.txt"]})
+    def b(ctx: Context) -> None: ...
+
+    @registry.job.needs(*sources).artifacts({"z.zip": ["a.txt"]})
+    def c(ctx: Context) -> None: ...
+
+    with pytest.raises(DependencyError, match=r"takes artifact 'z\.zip', but (none of|\[)"):
+        registry.artifact_plan("c")
+
+
+def test_a_download_from_a_job_run_only_after_failure_is_an_error() -> None:
+    registry = Registry()
+
+    @registry.job.artifacts({"a.zip": ["a.txt"]})
+    def a(ctx: Context) -> None: ...
+
+    @registry.job.needs(failed(a)).artifacts({"a.zip": ["a.txt"]})
+    def c(ctx: Context) -> None: ...
+
+    with pytest.raises(DependencyError, match="after a failure"):
+        registry.artifact_plan("c")
+
+
+@pytest.mark.parametrize(
+    ("declare", "message"),
+    [
+        (lambda registry: registry.job.tags(""), "tag must be"),
+        (lambda registry: registry.job.tags(" docker"), "tag must be"),
+        (lambda registry: registry.job.tags(3), "tag must be"),
+        (lambda registry: registry.job.image(""), "image must be"),
+        (lambda registry: registry.job.artifacts({"dir/a.zip": ["a"]}), "plain file name"),
+        (lambda registry: registry.job.artifacts({".a.zip": ["a"]}), "plain file name"),
+        (lambda registry: registry.job.artifacts({"a.zip": []}), "list of file names"),
+        (lambda registry: registry.job.artifacts({"a.zip": "a.txt"}), "list of file names"),
+        (lambda registry: registry.job.artifacts({"a.zip": [""]}), "list of file names"),
+    ],
+)
+def test_invalid_declarations_are_rejected(declare: Callable[[Registry], object], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        declare(Registry())
+
+
+def test_a_job_cannot_have_two_images() -> None:
+    registry = Registry()
+
+    def x(ctx: Context) -> None: ...
+
+    registry.job.image("alpine")(x)
+    registry.job.image("alpine")(x)  # the same image again is fine
+    with pytest.raises(ValueError, match="already has the image 'alpine'"):
+        registry.job.image("debian")(x)
+
+
+def test_a_job_with_an_image_is_run_by_the_container_runner(tmp_path: Path) -> None:
+    registry = Registry()
+    ran: list[str] = []
+
+    @registry.job.image("alpine")
+    def x(ctx: Context) -> None:
+        ran.append("called here")
+
+    @registry.job.needs(x)
+    def y(ctx: Context) -> None:
+        ran.append("y")
+
+    seen: list[tuple[str, str]] = []
+    context = Context(repo_path=tmp_path, commit="abc")
+    assert registry.run_jobs(context, containers=lambda ctx, name, image, tree, local: seen.append((name, image))) == 2
+    assert seen == [("x", "alpine")]
+    assert ran == ["y"]  # x's function was not called in this process
+
+
+def test_a_job_with_an_image_fails_without_a_container_runner(tmp_path: Path) -> None:
+    registry = Registry()
+
+    @registry.job.image("alpine")
+    def x(ctx: Context) -> None: ...
+
+    with pytest.raises(RuntimeError, match="asks for the image 'alpine'"):
+        registry.run_jobs(Context(repo_path=tmp_path, commit="abc"))
+
+
+def test_call_job_calls_one_function_and_rejects_unknown_names(tmp_path: Path) -> None:
+    registry = Registry()
+    called: list[str] = []
+
+    @registry.job
+    def x(ctx: Context) -> None:
+        called.append("x")
+
+    registry.call_job("x", Context(repo_path=tmp_path, commit="abc"))
+    assert called == ["x"]
+    with pytest.raises(DependencyError, match="unknown job"):
+        registry.call_job("nope", Context(repo_path=tmp_path, commit="abc"))

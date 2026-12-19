@@ -303,6 +303,170 @@ uv run pyci-runner run
 and one `[[runners]]` entry per watched repository. The runner polls each branch and starts
 a job for every new commit. Logs land in `builds/<runner>/<commit>/job.log`.
 
+### Executors and tags
+
+A runner's `executor` decides how its jobs that declare an image run, and its `tags` say what it can run:
+
+```toml
+[[runners]]
+name = "pyci"
+url = "..."
+branch = "main"
+executor = "docker"          # "local" (default), "docker" or "podman"
+tags = ["docker"]
+docker_host = "unix:///var/run/docker.sock"  # optional, docker only: DOCKER_HOST for the docker program
+volumes = ["/builds"]        # optional: mounted into every job container, see "Volumes" below
+```
+
+`pyci-runner register` takes the same as `--executor`, `--tag` and `--volume` (both repeatable) and `--docker-host`.
+
+A job asks for tags and an image in `ci.py`:
+
+```python
+@pyci.job.image("alpine:3.25")
+@pyci.job.tags("docker")
+def x(ctx): ...
+```
+
+- **The pipeline always runs where the runner runs**: clone/fetch, workspaces, venvs, `ctx.data`, artifact downloads
+  and uploads, hooks and every job without an image happen on the runner's host, whatever the executor.
+- **A job with an image runs in a container that PyCI spawns** when the executor is `docker` or `podman`: after
+  its workspace is prepared and its artifacts are downloaded, PyCI runs `docker run --rm ...` (or `podman run`)
+  with that image, and uploads its artifacts once the container succeeded. The container's output goes to
+  `job.log`; a non-zero exit fails the job. With the `local` executor a job with an image fails.
+- **PyCI assumes** the `docker` / `podman` program is installed and on the runner's `PATH`, can be run by the
+  runner's user, and, for docker, that the daemon socket is reachable; none of it is checked beforehand, a missing
+  piece shows up as a failing job. For now PyCI only drives these two programs; there is no other container API.
+- What the container gets: the run directory (`<builds_dir>/<runner>/<commit>/`: checkout, workspaces, `ctx.files`)
+  mounted read-write at the same path, so every path in `ctx` is valid inside; the runner's own `pyci` mounted
+  read-only at `/opt/pyci`; the runner's user (`--user uid:gid`, or `--userns=keep-id` with podman) and the job's
+  `repo_path` as working directory. Nothing else is mounted, and the container never talks to the coordinator.
+- The image must provide `python3` (3.15 or newer) and everything `ci.py` imports at module level, as no venv is
+  made inside it. `ctx.data` is not passed into or out of a container: the job sees `None`, and what it sets is lost.
+  Pass data on through `ctx.files` or artifacts.
+- **Every job gets its own container, whatever its job tree**, and every job picks its image freely: jobs of one
+  tree may use different images, or none (those run on the host). A job tree only decides what jobs can *share*
+  (`ctx.files`, `ctx.data` for host jobs, and the volumes below).
+- A runner only runs jobs whose tags it has **all** of (a job without tags runs anywhere). A lone runner, one
+  without a coordinator, fails the run when a job needs tags it lacks.
+
+#### Volumes
+
+`volumes` is a list of `docker run --volume` / `podman run --volume` specs, mounted into every job container of the
+runner. They are how the containers of one job tree share data without a shared host path (a remote Docker host,
+a runner that itself runs in a container, a network file system). PyCI does not care what kind of volume it is;
+it infers one thing from the spec, whether to keep it:
+
+```toml
+volumes = ["/builds"]                      # anonymous: no source. One temporary volume per job tree
+volumes = ["my_nfs_volume:/builds"]        # named: persistent, mounted as given, never removed
+volumes = ["/srv/builds:/builds:ro"]       # a bind mount (source is a path): persistent as well
+```
+
+- **Anonymous** (`/path`): PyCI creates one named volume per job tree and run (`pyci-<runner>-<commit>-<first job>-<n>`),
+  mounts it in every container of that tree, and removes it when the tree is done. With docker it first runs
+  `chown` (so the image needs one; busybox/alpine/debian have it) to hand the new volume to the runner's user,
+  as docker creates volumes owned by root; rootless podman needs no such step.
+- **Named or bind** (`source:/path[:options]`): passed through unchanged, kept after the run. Its contents are
+  yours to clean up.
+- **Where jobs find it**: the tree's own directory, `<path>/<runner>/<commit>/tree-<first job>`, as `ctx.tree_dir`
+  (a `pathlib.Path`; the first job to need it creates it), inside the first volume in the list. This is the same
+  layout as `builds_dir`, so a persistent volume can serve many runners, commits and trees. Jobs on the host
+  (without an image) have `ctx.tree_dir = None`; use `ctx.files` there.
+- **Only when the whole tree runs on this runner** (see below) anonymous volumes are created and `ctx.tree_dir` is
+  set. A tree split over runners cannot share a volume; named and bind volumes are still mounted but `ctx.tree_dir`
+  stays `None`, as nothing says other runners see the same data.
+
+### Runner fleet
+
+Several runners, on several servers, can take one pipeline apart by tags. They need a coordinator they all reach:
+
+```sh
+uv run pyci-runner coordinator --host 0.0.0.0 --port 8080 --data-dir coordinator-data
+```
+
+```toml
+# server1/config.toml                       # server2/config.toml
+coordinator = "http://coordinator:8080"     # coordinator = "http://coordinator:8080"
+[[runners]]                                 # [[runners]]
+name = "runner-01"                          # name = "runner-02"
+tags = ["docker-01"]                        # tags = ["docker-02"]
+```
+
+(`coordinator` is a top-level key, next to `builds_dir`.)
+
+Every runner polls the same repository and starts its own copy of each run. A job is run by exactly one of them:
+when a job is ready, the runner asks the coordinator, which grants the first request from a runner that has the
+job's tags. The other runners wait for the owner's outcome and go on from it: they start the jobs that need it,
+or fail their run if it failed.
+
+**Job trees stay on one runner where possible.** Along with a job, a runner tells the coordinator the tree it
+belongs to and whether it has the tags of *every* job in that tree. The first runner that does becomes the tree's
+owner and is given all of its jobs, even if another runner with the right tags asks for one first; the others wait.
+If a runner that lacks some of the tree's tags claims a job first, the coordinator does not give up the tree yet:
+it asks the fleet (see "Finding a runner for a tree" below). Only if no other runner can take it is the tree split
+and its jobs go to whoever claims them. While the coordinator asks, other claims of that tree wait for the answer
+(a runner that has all the tags just takes the tree instead). The owner of a tree runs its jobs one after the other
+as `needs` allow.
+
+#### Finding a runner for a tree
+
+For this the coordinator needs to know which runners are there and to reach them. A `pyci-runner run` process that
+has a `coordinator` and a `listen` address in its `config.toml` also *listens* and announces itself:
+
+```toml
+coordinator = "http://coordinator:8080"
+listen = "0.0.0.0:9000"                  # where this process answers the coordinator
+advertise = "http://server2:9000"        # how the coordinator reaches that address (default: http://<listen>)
+```
+
+- Every `[[runners]]` entry of the process is announced every 10 seconds with its tags and the repository and
+  branch it watches (a hash of the URL without credentials, never the URL itself). The coordinator forgets a runner
+  that misses three announcements, and a runner that is stopped says so.
+- When a runner that lacks tags claims a job first, the coordinator sends an *offer* (`POST <advertise>/runners/<name>/offer`)
+  to every active runner of the same repository and branch that has all the tags of the tree. The coordinator only
+  carries the message: each runner's listener decides and answers at once, independently of its `check_interval`.
+- A runner accepts if it has the tags and a free slot (`concurrent` counts runs, and slots promised to an offer
+  count too). It then wakes its poller, so its run of that commit starts now, and keeps the slot for 60 seconds
+  until that run starts. The first runner to accept owns the tree; the others that accepted are told to let go of
+  their slot.
+- A process without `listen` is never asked: it can still claim jobs, but cannot be offered a tree. If the coordinator
+  is not reachable from `advertise` (or the other way round), the runner simply is not found and the tree is split.
+- **Both directions are plain HTTP without authentication.** The coordinator POSTs to the address a runner announces,
+  and anyone who can reach the listener can offer it a tree (which only makes it start a run it would start anyway).
+  Keep both on a network you trust. A job nobody has the tags for makes every waiting run fail once any runner's run
+has failed; a run that waits longer than an hour for a job gives up.
+
+Jobs that run on different runners share nothing but artifacts: `ctx.files` and `ctx.data` are per job tree and
+per runner. A job publishes files, a later job on any runner fetches them:
+
+```python
+@pyci.job.tags("docker-01").artifacts({"abc.zip": ["abc.txt"]})
+def x(ctx):
+    with ctx.files.open("abc.txt", "w") as f:
+        f.write("test")
+
+
+@pyci.job.needs(x).artifacts({"abc.zip": ["abc.txt"]}).tags("docker-02")
+def y(ctx):
+    with ctx.files.open("abc.txt", "r") as f:
+        ctx.logger.info(f.read())  # "test"
+```
+
+- `.artifacts({zip name: [files in ctx.files]})` on a job uploads those files as one zip once the job succeeded.
+  On `needs(...)` it downloads them into `ctx.files` before the job starts. **If one runner runs the whole job
+  tree (see above) nothing is uploaded or downloaded**: the tree's jobs share `ctx.files` anyway, so the files stay
+  where they are, and no coordinator is needed (a lone runner supports artifacts for that reason). The zip name must be published by
+  exactly one of the needed jobs (`pyci.DependencyError` otherwise) and `failed(...)` needs cannot download. A
+  tree split over runners needs a coordinator for them; without one, its jobs fail.
+- Zips are stored, not compressed (`zip -0`). The coordinator keeps them like the runners keep `builds_dir`, plus a
+  metadata file: `<data-dir>/<runner>/<commit>/files/tree-<first job>/<name>.zip` and `<name>.zip.json` (the files,
+  their sizes, the zip's size and its sha256).
+- The coordinator is a plain HTTP server: `PUT`/`GET /artifacts/<runner>/<commit>/files/<tree>/<name>` for zips and
+  their metadata, and JSON endpoints for claims and job outcomes. **It has no authentication and keeps claims in
+  memory**: it binds `127.0.0.1` unless told otherwise, so only expose it on a network you trust, and restart it
+  only between runs.
+
 ## Development
 
 ```sh

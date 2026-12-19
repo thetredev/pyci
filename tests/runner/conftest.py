@@ -1,7 +1,10 @@
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+
+from tests.runner.fleet import Coordinator, serve
 
 
 @pytest.fixture
@@ -19,3 +22,9 @@ def demo_wheel(tmp_path: Path) -> Path:
         )
         archive.writestr(f"{info}/RECORD", "")
     return wheel
+
+
+@pytest.fixture
+def coordinator(tmp_path: Path) -> Iterator[Coordinator]:
+    with serve(tmp_path / "coordinator") as running:
+        yield running

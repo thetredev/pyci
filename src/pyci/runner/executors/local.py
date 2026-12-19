@@ -1,18 +1,36 @@
 """Local executor: clone the repo and run the user pipeline in a subprocess of this venv."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-from pyci.constants import GIT_EXECUTABLE, GIT_REMOTE_ORIGIN, RUN_LOG_FILE, RUN_REPO_DIR, WORKER_MODULE
+from pyci.constants import (
+    ENV_COORDINATOR,
+    ENV_DOCKER_HOST,
+    ENV_EXECUTOR,
+    ENV_LIST_SEPARATOR,
+    ENV_REPO,
+    ENV_RUNNER_NAME,
+    ENV_RUNNER_TAGS,
+    ENV_VOLUMES,
+    ENV_VOLUMES_SEPARATOR,
+    GIT_EXECUTABLE,
+    GIT_REMOTE_ORIGIN,
+    RUN_LOG_FILE,
+    RUN_REPO_DIR,
+    WORKER_MODULE,
+)
 from pyci.runner.executors.base import JobResult
 from pyci.runner.lock import try_commit_lock
 from pyci.runner.poller import Job
+from pyci.runner.presence import repo_key
 
 
 class LocalExecutor:
-    def __init__(self, builds_dir: Path) -> None:
+    def __init__(self, builds_dir: Path, coordinator: str | None = None) -> None:
         self._builds_dir = builds_dir
+        self._coordinator = coordinator
 
     def run(self, job: Job) -> JobResult:
         job_dir = self._builds_dir / job.runner.name / job.commit
@@ -35,10 +53,35 @@ class LocalExecutor:
         log.write(f"INFO {message}\n")
         log.flush()
 
-    def _run(self, description: str, args: list[str | Path], log, cwd: Path | None = None) -> bool:
+    def _environment(self, job: Job) -> dict[str, str]:
+        """What every process of the run learns about its runner: name, tags, executor, coordinator."""
+        environment = dict(os.environ)
+        environment[ENV_RUNNER_NAME] = job.runner.name
+        environment[ENV_RUNNER_TAGS] = ENV_LIST_SEPARATOR.join(job.runner.tags)
+        environment[ENV_EXECUTOR] = job.runner.executor
+        environment[ENV_REPO] = repo_key(job.runner.url, job.runner.branch)
+        for key, value in (
+            (ENV_COORDINATOR, self._coordinator),
+            (ENV_DOCKER_HOST, job.runner.docker_host),
+            (ENV_VOLUMES, ENV_VOLUMES_SEPARATOR.join(job.runner.volumes)),
+        ):
+            if value:
+                environment[key] = value
+            elif key != ENV_DOCKER_HOST:  # a DOCKER_HOST of the runner's own environment stays
+                environment.pop(key, None)
+        return environment
+
+    def _run(
+        self,
+        description: str,
+        args: list[str | Path],
+        log,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+    ) -> bool:
         """Run a command with its output in the log. Only the description is logged: URLs may carry credentials."""
         self._note(log, description)
-        return subprocess.run(args, cwd=cwd, stdout=log, stderr=subprocess.STDOUT).returncode == 0
+        return subprocess.run(args, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, env=env).returncode == 0
 
     def _checkout(self, job: Job, repo_path: Path, log) -> bool:
         if not repo_path.exists() and not self._run(
@@ -58,4 +101,4 @@ class LocalExecutor:
             repo_path.parent
         )  # builds_dir/<runner>/<commit>: workspaces/ and venvs/ live here, keyed by the commit
         command = [sys.executable, "-m", WORKER_MODULE, repo_path, job.commit, run_dir]
-        return self._run("Starting the pipeline worker", command, log, repo_path)
+        return self._run("Starting the pipeline worker", command, log, repo_path, self._environment(job))
