@@ -2,6 +2,7 @@
 
 from pyci.context import Context
 from pyci.events import Event, EventType
+from pyci.files import FileStore
 from pyci.git_settings import GitStrategy, SubmoduleStrategy
 from pyci.registry import DependencyError, Handler, Registry, default_registry, git, job, needs, on
 
@@ -10,6 +11,7 @@ __all__ = [
     "DependencyError",
     "Event",
     "EventType",
+    "FileStore",
     "GitStrategy",
     "Handler",
     "Registry",

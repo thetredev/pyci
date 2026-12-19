@@ -11,12 +11,13 @@ import argparse
 import importlib.util
 import logging
 import os
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from pyci import Context, Event, EventType, default_registry
+from pyci import Context, Event, EventType, FileStore, default_registry
 from pyci.git_settings import ResolvedGitSettings
 from pyci.registry import WorkspacePreparer
 from pyci.runner.venv import ensure_venv, pyci_path_shim
@@ -41,6 +42,17 @@ class PipelineError(Exception):
     """Raised by the run when one or more job trees failed."""
 
 
+def _tree_name(tree: list[str]) -> str:
+    return f"tree-{tree[0]}"
+
+
+def _fresh_file_store(directory: Path) -> FileStore:
+    """An empty store at `directory`: files of an earlier run of the same commit must not leak in."""
+    shutil.rmtree(directory, ignore_errors=True)
+    directory.mkdir(parents=True)
+    return FileStore(directory)
+
+
 def _workspace_preparer(repo_path: Path, commit: str, run_dir: Path) -> WorkspacePreparer:
     def prepare(name: str, git: ResolvedGitSettings, context: Context) -> Path:
         return prepare_workspace(run_dir / "workspaces" / name, git, origin_url(repo_path), commit)
@@ -51,7 +63,7 @@ def _workspace_preparer(repo_path: Path, commit: str, run_dir: Path) -> Workspac
 def _run_tree_process(repo_path: Path, commit: str, run_dir: Path, tree: list[str]) -> bool:
     """Run one job tree in its own venv and process; the venv lives under `run_dir`."""
     logger = logging.getLogger("pyci")
-    venv_dir = run_dir / "venvs" / f"tree-{tree[0]}"
+    venv_dir = run_dir / "venvs" / _tree_name(tree)
     try:
         python = ensure_venv(venv_dir, repo_path)
         environment = dict(os.environ)
@@ -90,7 +102,9 @@ def run_trees(repo_path: Path, commit: str, run_dir: Path, trees: list[list[str]
 
 def run_tree(repo_path: Path, commit: str, run_dir: Path, jobs: list[str]) -> bool:
     """Inside a tree's venv: run the given jobs (one tree) in dependency order."""
-    context = Context(repo_path=repo_path, commit=commit)
+    context = Context(
+        repo_path=repo_path, commit=commit, file_store=_fresh_file_store(run_dir / "files" / _tree_name(jobs))
+    )
     try:
         load_pipeline(repo_path)
         default_registry.run_jobs(context, prepare=_workspace_preparer(repo_path, commit, run_dir), only=jobs)
@@ -105,8 +119,8 @@ def run_job(repo_path: Path, commit: str, run_dir: Path | None = None) -> bool:
 
     `run_dir` (default: next to the checkout) holds the per-run `workspaces/` and `venvs/`.
     """
-    context = Context(repo_path=repo_path, commit=commit)
     run_dir = run_dir if run_dir is not None else repo_path.parent
+    context = Context(repo_path=repo_path, commit=commit, file_store=_fresh_file_store(run_dir / "files" / "hooks"))
     success = True
     try:
         load_pipeline(repo_path)

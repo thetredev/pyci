@@ -243,3 +243,53 @@ def test_run_tree_prepares_workspaces_under_the_run_dir(tmp_path: Path) -> None:
     subprocess.run(["git", "clone", "--quiet", str(origin), str(repo)], check=True)
     assert worker.run_tree(repo, commit, tmp_path / "run", ["emptied"])
     assert (tmp_path / "run" / "workspaces" / "emptied").is_dir()
+
+
+FILES = """
+import pyci
+
+@pyci.job
+def x(ctx):
+    with ctx.files.open("abc.txt") as f:
+        f.write("test")
+
+@pyci.job.needs(x)
+def y(ctx):
+    with ctx.files.open("abc.txt") as f:
+        (ctx.repo_path / "y.txt").write_text(f.read())
+
+@pyci.job
+def other(ctx):
+    (ctx.repo_path / "other.txt").write_text(str(ctx.files.path("abc.txt").exists()))
+
+@pyci.on(pyci.EventType.JOB_STARTED)
+def started(ctx, event):
+    with ctx.files.open("hook.txt") as f:
+        f.write("hello")
+
+@pyci.on(pyci.EventType.JOB_FINISHED)
+def finished(ctx, event):
+    with ctx.files.open("hook.txt") as f:
+        (ctx.repo_path / "hook.txt").write_text(f.read())
+"""
+
+
+def test_files_are_shared_within_a_tree_only(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    make_repo(repo, FILES)
+    assert worker.run_job(repo, "abc", tmp_path)
+    assert (repo / "y.txt").read_text() == "test"  # x -> y: same tree
+    assert (repo / "other.txt").read_text() == "False"  # another tree has its own store
+    assert (tmp_path / "files" / "tree-x" / "abc.txt").read_text() == "test"
+    assert not (tmp_path / "files" / "tree-other" / "abc.txt").exists()
+    assert (repo / "hook.txt").read_text() == "hello"  # job_started -> job_finished hooks share one too
+
+
+def test_rerunning_a_commit_starts_with_empty_stores(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    make_repo(repo, FILES)
+    stale = tmp_path / "files" / "tree-x"
+    stale.mkdir(parents=True)
+    (stale / "abc.txt").write_text("stale from an earlier run")
+    assert worker.run_job(repo, "abc", tmp_path)
+    assert (repo / "y.txt").read_text() == "test"  # not "stale from an earlier run" + "test"

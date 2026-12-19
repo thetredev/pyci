@@ -83,6 +83,35 @@ def d(ctx): ...  # tree 3
   over, the same commit can run again. The lock works across processes and is released by the OS if the holder
   dies. It relies on `fcntl`, so Windows is not supported.
 
+### Files
+
+`ctx.files` is a file store that the jobs of one tree share, for anything too big or too binary for
+`ctx.data`:
+
+```python
+@pyci.job
+def x(ctx):
+    with ctx.files.open("abc.txt") as f:
+        f.write("test")
+
+
+@pyci.job.needs(x)
+def y(ctx):
+    with ctx.files.open("abc.txt") as f:
+        ctx.logger.info(f.read())  # "test"
+```
+
+- `ctx.files.open(name, mode="a+", **kwargs)` is the builtin `open` on a file in the store. The default mode
+  `"a+"` creates a missing file, always appends when writing and starts reading at the beginning, so the same
+  call works for writing and for reading. Pass a mode for anything else (`"w"` replaces, `"rb"` reads bytes,
+  `"r"` fails if the file is missing). Text defaults to UTF-8. Names are relative paths inside the store
+  (subdirectories are created when writing); `..` and absolute paths are rejected. `ctx.files.path(name)`
+  gives the location for tools that need a path.
+- The store is `<builds_dir>/<runner>/<commit>/files/tree-<first job>/`: one per job tree (jobs of other trees
+  cannot see it by name), emptied when the tree starts, and kept afterwards. The `job_started`/`job_finished`
+  hooks share one store of their own (`files/hooks/`).
+- Jobs that run in parallel inside a tree and touch the same file must coordinate themselves; use `needs`.
+
 ### Git settings
 
 GitLab Runner's `GIT_STRATEGY`, `GIT_DEPTH`, `GIT_SUBMODULE_STRATEGY` and `GIT_SUBMODULE_DEPTH` are set
