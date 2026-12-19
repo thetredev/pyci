@@ -34,5 +34,6 @@ class LocalExecutor:
         )
 
     def _run_pipeline(self, job: Job, repo_path: Path, log) -> bool:
-        command = [sys.executable, "-m", "pyci.runner.worker", repo_path, job.commit]
+        workspaces_dir = (self._builds_dir / job.runner.name / "workspaces").resolve()
+        command = [sys.executable, "-m", "pyci.runner.worker", repo_path, job.commit, workspaces_dir]
         return self._run(command, log, repo_path)

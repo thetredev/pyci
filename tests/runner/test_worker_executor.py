@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from pyci import default_registry
+from pyci.git_settings import GitSettings
 from pyci.runner import worker
 from pyci.runner.config import RunnerConfig
 from pyci.runner.executors import LocalExecutor
@@ -27,11 +28,15 @@ FAILING = PASSING.replace('(ctx.repo_path / "marker.txt").write_text(ctx.commit)
 
 @pytest.fixture(autouse=True)
 def clean_registry():
-    default_registry._handlers.clear()
-    default_registry._jobs.clear()
+    def reset() -> None:
+        default_registry._handlers.clear()
+        default_registry._jobs.clear()
+        default_registry._job_git.clear()
+        default_registry._git_defaults.value = GitSettings()
+
+    reset()
     yield
-    default_registry._handlers.clear()
-    default_registry._jobs.clear()
+    reset()
 
 
 def make_repo(path: Path, ci_source: str | None) -> str:
@@ -91,3 +96,59 @@ def test_local_executor_end_to_end(tmp_path: Path, source: str | None, expected:
 def test_local_executor_reports_clone_failure(tmp_path: Path) -> None:
     job = Job(RunnerConfig("app", str(tmp_path / "missing")), "abc")
     assert not LocalExecutor(tmp_path / "builds").run(job).success
+
+
+GIT_JOBS = """
+import pyci
+
+pyci.git.strategy = pyci.git.FETCH  # pipeline-wide: every job gets its own workspace
+
+@pyci.job
+def default_tree(ctx):
+    assert ctx.repo_path.name == "default_tree", ctx.repo_path
+    (ctx.repo_path / "default.txt").write_text("fetched")
+    ctx.data = {"seen": ctx.repo_path.name}
+
+@pyci.job.git.strategy(pyci.git.CLONE)
+@pyci.job.git.depth(1)
+@pyci.job.needs(default_tree)
+def cloned(ctx):
+    assert ctx.repo_path.name == "cloned", ctx.repo_path
+    assert not (ctx.repo_path / "default.txt").exists()
+    (ctx.repo_path / "marker.txt").write_text((ctx.repo_path / "ci.py").read_text()[:6] + str(ctx.data))
+
+@pyci.job.git.strategy(pyci.git.EMPTY)
+def emptied(ctx):
+    assert list(ctx.repo_path.iterdir()) == []
+"""
+
+
+def test_run_job_prepares_workspaces_for_jobs_with_git_settings(tmp_path: Path) -> None:
+    origin = tmp_path / "origin"
+    commit = make_repo(origin, GIT_JOBS)
+    repo = tmp_path / "builds" / "app" / commit / "repo"
+    subprocess.run(["git", "clone", "--quiet", str(origin), str(repo)], check=True)
+    workspaces = tmp_path / "workspaces"
+    assert worker.run_job(repo, commit, workspaces)
+    assert (workspaces / "default_tree" / "default.txt").read_text() == "fetched"
+    assert not (repo / "default.txt").exists()
+    assert (workspaces / "cloned" / "marker.txt").read_text() == "\nimpor{'seen': 'default_tree'}"
+    assert (workspaces / "emptied").is_dir()
+
+
+def test_worker_main_accepts_workspaces_dir(tmp_path: Path) -> None:
+    origin = tmp_path / "origin"
+    commit = make_repo(origin, GIT_JOBS)
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "clone", "--quiet", str(origin), str(repo)], check=True)
+    assert worker.main([str(repo), commit, str(tmp_path / "ws")]) == 0
+    assert (tmp_path / "ws" / "cloned").is_dir()
+
+
+def test_local_executor_runs_git_jobs_end_to_end(tmp_path: Path) -> None:
+    origin = tmp_path / "origin"
+    commit = make_repo(origin, GIT_JOBS)
+    job = Job(RunnerConfig("app", str(origin)), commit)
+    result = LocalExecutor(tmp_path / "builds").run(job)
+    assert result.success, result.log_path.read_text()
+    assert (tmp_path / "builds" / "app" / "workspaces" / "cloned" / "marker.txt").exists()

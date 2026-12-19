@@ -42,10 +42,11 @@ Runtime dependencies: none (standard library only; keep it that way unless there
 
 ```
 src/pyci/
-  __init__.py     public API: Context, Event, EventType, Handler, Registry, default_registry, on
+  __init__.py     public API: Context, Event, EventType, GitStrategy, SubmoduleStrategy, Handler, Registry, DependencyError, default_registry, on, job, needs, git
+  git_settings.py GitStrategy/SubmoduleStrategy (StrEnums), GitSettings (as declared) / ResolvedGitSettings, GitConfig (`pyci.git`) + SubmoduleConfig; validation of depth/constants
   events.py       EventType (StrEnum of lifecycle events), Event (frozen dataclass: type, payload)
   context.py      Context handed to every handler/job: repo_path, commit, variables, logger, data (free-form, shared by all jobs of a run; unsynchronised)
-  registry.py     Registry: `on` (lifecycle hooks), `job` / `job()` / `job.needs(...)` (JobDecorator) and `needs(...)` (stashes needs on the function, also updates an already registered job) + jobs_in_order (validation, sequential order; DependencyError on unknown/cycle) / run_jobs (thread pool, a job starts when its `needs` are done, logs `Job X started/finished`), dispatch; module-level default_registry / on / job / needs
+  registry.py     Registry: `on` (lifecycle hooks), `job` / `job()` / `job.needs(...)` (JobDecorator) and `needs(...)` (stashes needs on the function, also updates an already registered job) + jobs_in_order (validation, sequential order; DependencyError on unknown/cycle) / run_jobs (thread pool, optional `prepare` for git workspaces, a job starts when its `needs` are done, logs `Job X started/finished`), dispatch; module-level default_registry / on / job / needs
   runner/
     cli.py        `pyci-runner` entry point (register, run); wires config -> Poller -> executor
     config.py     config.toml (GitLab Runner layout): Config, RunnerConfig, load_config, register_runner
@@ -54,7 +55,8 @@ src/pyci/
     executors/
       base.py     Executor Protocol, JobResult(success, log_path)
       local.py    LocalExecutor: clone/fetch/checkout into builds_dir/<runner>/<commit>/repo, run the worker, log to job.log
-    worker.py     `python -m pyci.runner.worker <repo_path> <commit>`: imports ci.py, fires `job_started`, runs the jobs
+    workspace.py  prepare_workspace(workspace, settings, url, commit): GIT_STRATEGY/depth/submodule semantics via the git CLI; origin_url
+    worker.py     `python -m pyci.runner.worker <repo_path> <commit> [<workspaces_dir>]`: imports ci.py, fires `job_started`, runs the jobs (jobs with git settings in their own workspace via `prepare_workspace`)
 ci.py             this project's own pipeline (user code on top of the framework)
 versioning.py     hatchling metadata hook: version from git tags via setuptools-scm
 tests/            mirrors src/ (tests/runner/ for the runner)
@@ -71,6 +73,8 @@ Data flow: `Poller.poll_once` -> `Job(runner, commit)` -> `LocalExecutor.run` (c
 - **A failing poll or job never kills the runner**: `Poller` logs and continues; one runner's failure does not affect the others.
 - **`pyci` (framework) must not import from `pyci.runner`.** User pipelines depend on the framework only.
 - **The job log is the job's output**: every subprocess of a job writes stdout and stderr to `job.log`.
+
+- **Git settings are per job, resolved as job over pipeline-wide (`pyci.git`) over GitLab defaults.** A job with any setting runs in `<builds_dir>/<runner>/workspaces/<job>` (`Context.for_job`: new `repo_path`, shared `data`/`variables`/`logger`); the shared checkout only exists to load `ci.py`. The framework stores settings, the runner (`runner/workspace.py`) acts on them: `Registry.run_jobs(..., prepare=)` is the seam.
 
 ## Python conventions
 

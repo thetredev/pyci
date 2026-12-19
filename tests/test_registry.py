@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from pyci import Context, DependencyError, Event, EventType, Registry
+from pyci import Context, DependencyError, Event, EventType, GitStrategy, Registry, SubmoduleStrategy
 from pyci.registry import JobFunction
 
 
@@ -61,12 +61,12 @@ def _job(registry: Registry, calls: list[str], name: str, needs: Sequence[Any] =
     return registry.job.needs(*needs)(function) if needs else registry.job(function)
 
 
-def test_jobs_run_in_declaration_order(context: Context) -> None:
+def test_jobs_run_in_declaration_order_with_one_worker(context: Context) -> None:
     registry = Registry()
     calls: list[str] = []
     _job(registry, calls, "a")
     _job(registry, calls, "b")
-    assert registry.run_jobs(context) == 2
+    assert registry.run_jobs(context, max_workers=1) == 2
     assert calls == ["a", "b"]
 
 
@@ -97,7 +97,9 @@ def test_diamond_runs_shared_dependency_once(context: Context) -> None:
     _job(registry, calls, "lint", needs=["build"])
     _job(registry, calls, "build")
     registry.run_jobs(context)
-    assert calls == ["build", "unit", "lint", "deploy"]
+    assert calls[0] == "build"  # unit and lint run in parallel, in either order
+    assert sorted(calls[1:3]) == ["lint", "unit"]
+    assert calls[3] == "deploy"
 
 
 def test_failing_job_stops_the_rest(context: Context) -> None:
@@ -305,3 +307,122 @@ def test_data_is_handed_from_job_to_dependent_job(context: Context) -> None:
 
     registry.run_jobs(context)
     assert seen == [{"bytes": 0x1246561}]
+
+
+def test_job_without_git_settings_has_none() -> None:
+    registry = Registry()
+    _job(registry, [], "a")
+    assert registry.git_settings_for("a") is None
+
+
+def test_job_git_decorators_declare_the_job_and_stack_with_needs(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    dep = _job(registry, calls, "dep")
+
+    @registry.job.git.strategy(registry.git.CLONE)
+    @registry.job.git.depth(1)
+    @registry.job.git.submodules.strategy(registry.git.submodules.RECURSIVE)
+    @registry.job.git.submodules.depth(2)
+    @registry.job.needs(dep)
+    def x(ctx: Context) -> None:
+        calls.append("x")
+
+    settings = registry.git_settings_for("x")
+    assert settings is not None
+    assert (settings.strategy, settings.depth) == (GitStrategy.CLONE, 1)
+    assert (settings.submodule_strategy, settings.submodule_depth) == (SubmoduleStrategy.RECURSIVE, 2)
+    registry.run_jobs(context)
+    assert calls == ["dep", "x"]
+
+
+def test_git_decorator_above_plain_job_does_not_register_twice() -> None:
+    registry = Registry()
+
+    @registry.job.git.depth(3)
+    @registry.job
+    def x(ctx: Context) -> None:
+        pass
+
+    settings = registry.git_settings_for("x")
+    assert settings is not None
+    assert settings.depth == 3
+
+
+def test_git_decorator_rejects_invalid_values_without_registering() -> None:
+    registry = Registry()
+
+    def x(ctx: Context) -> None:
+        pass
+
+    with pytest.raises(ValueError, match="git depth"):
+        registry.job.git.depth(-1)(x)
+    assert registry.jobs_in_order() == []
+
+
+def test_pipeline_defaults_apply_to_every_job_and_jobs_override_them() -> None:
+    registry = Registry()
+    registry.git.strategy = registry.git.CLONE
+    registry.git.depth = 5
+    _job(registry, [], "plain")
+
+    @registry.job.git.depth(1)
+    def shallow(ctx: Context) -> None:
+        pass
+
+    plain = registry.git_settings_for("plain")
+    shallow_settings = registry.git_settings_for("shallow")
+    assert plain is not None
+    assert shallow_settings is not None
+    assert (plain.strategy, plain.depth) == (GitStrategy.CLONE, 5)
+    assert (shallow_settings.strategy, shallow_settings.depth) == (GitStrategy.CLONE, 1)
+
+
+def test_job_with_git_settings_runs_in_prepared_workspace_and_shares_data(context: Context, tmp_path: Path) -> None:
+    registry = Registry()
+    seen: dict[str, object] = {}
+    prepared: list[tuple[str, GitStrategy]] = []
+
+    @registry.job.git.strategy(registry.git.EMPTY)
+    def isolated(ctx: Context) -> None:
+        seen["isolated"] = ctx.repo_path
+        ctx.data = "from isolated"
+
+    @registry.job.needs(isolated)
+    def shared(ctx: Context) -> None:
+        seen["shared"] = ctx.repo_path
+        seen["data"] = ctx.data
+
+    def prepare(name: str, git: Any, ctx: Context) -> Path:
+        prepared.append((name, git.strategy))
+        return tmp_path / name
+
+    registry.run_jobs(context, prepare=prepare)
+    assert prepared == [("isolated", GitStrategy.EMPTY)]
+    assert seen == {"isolated": tmp_path / "isolated", "shared": context.repo_path, "data": "from isolated"}
+
+
+def test_git_settings_are_ignored_without_a_preparer(context: Context) -> None:
+    registry = Registry()
+    seen: list[Path] = []
+
+    @registry.job.git.depth(1)
+    def x(ctx: Context) -> None:
+        seen.append(ctx.repo_path)
+
+    registry.run_jobs(context)
+    assert seen == [context.repo_path]
+
+
+def test_failing_workspace_preparation_fails_the_job(context: Context) -> None:
+    registry = Registry()
+
+    @registry.job.git.depth(1)
+    def x(ctx: Context) -> None:
+        raise AssertionError("must not run")
+
+    def prepare(name: str, git: Any, ctx: Context) -> Path:
+        raise RuntimeError("clone failed")
+
+    with pytest.raises(RuntimeError, match="clone failed"):
+        registry.run_jobs(context, prepare=prepare)
