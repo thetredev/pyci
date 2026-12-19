@@ -5,7 +5,7 @@ from pyci import Context, Hook, HookType
 
 
 def uv_run(ctx: Context, *args: str) -> None:
-    pyci.shell("uv run", *args)
+    pyci.command("uv run", *args)
 
 
 @pyci.job

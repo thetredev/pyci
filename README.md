@@ -247,18 +247,21 @@ def x(ctx): ...  # ctx.repo_path is x's own workspace
 
 ### Running commands
 
-`pyci.shell(*args)` runs a command line and raises `subprocess.CalledProcessError` (failing the job) if it
-fails. The arguments are joined with spaces and split on spaces again, so one string may hold the whole command:
+`pyci.command(*args)` runs a command line and raises `subprocess.CalledProcessError` (failing the job) if it
+fails. The arguments are joined with spaces and split like a POSIX shell would (`shlex.split`), so one string may
+hold the whole command:
 
 ```python
 @pyci.job
 def lint(ctx):
-    pyci.shell("uv run ruff check .")
-    pyci.shell("uv run", "pytest", "-q")  # same as "uv run pytest -q"
+    pyci.command("uv run ruff check .")
+    pyci.command("uv run", "pytest", "-q")  # same as "uv run pytest -q"
 ```
 
-Because it splits on spaces, an argument that itself contains a space cannot be passed (use `subprocess` for
-that). The command runs in the run's shared checkout; a job with its own git workspace passes
+Quotes keep an argument with spaces together: `pyci.command("git commit -m 'fix the bug'")` passes
+`fix the bug` as one argument (a backslash escapes a quote). Nothing else of a shell happens: no pipes,
+redirects, globbing or variable expansion. Note that the arguments are joined *before* splitting, so a quote
+inside one argument pairs up with one in another. An unbalanced quote raises `ValueError`. The command runs in the run's shared checkout; a job with its own git workspace passes
 `cwd=ctx.repo_path`. Under the runner, the working directory must lie inside the run's directory
 (`<builds_dir>/<runner>/<commit>/`, also in `$PYCI_RUN_DIR`), else `ValueError`. This confines where the command
 starts, not what it does: it is not a sandbox, and the command can still reach any path the runner's user can.

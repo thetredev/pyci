@@ -42,12 +42,12 @@ Runtime dependencies: none (standard library only; keep it that way unless there
 
 ```
 src/pyci/
-  __init__.py     public API: Context, Hook, HookType, GitStrategy, SubmoduleStrategy, Handler, Registry, DependencyError, default_registry, on, job, needs, git, failed, succeeded, shell
+  __init__.py     public API: Context, Hook, HookType, GitStrategy, SubmoduleStrategy, Handler, Registry, DependencyError, default_registry, on, job, needs, git, failed, succeeded, command
   git_settings.py GitStrategy/SubmoduleStrategy (StrEnums), GitSettings (as declared) / ResolvedGitSettings, GitConfig (`pyci.git`) + SubmoduleConfig; validation of depth/constants
   files.py        FileStore: `ctx.files.open` (default mode a+ with seek(0)) / `path`; names must stay inside the root
   dependency.py   `failed(x)` / `succeeded(x)` -> Dependency(job, NeedState): conditional `needs` entries (a plain need is not a Dependency)
   hooks.py        HookType (StrEnum of lifecycle hook hooks), Payload (dict with attribute access, read-only attrs), Hook (frozen dataclass: type, payload)
-  shell.py        `pyci.shell(*args, cwd=None)`: joins args with spaces, splits on spaces (`" ".join(args).split(" ")`), `subprocess.run(check=True)`; the resolved cwd must be inside `$PYCI_RUN_DIR` (set by the worker via `_venv_environment`), else ValueError
+  command.py        `pyci.command(*args, cwd=None)`: joins args with spaces, `shlex.split`s the result (quotes group words), `subprocess.run(check=True)`; the resolved cwd must be inside `$PYCI_RUN_DIR` (set by the worker via `_venv_environment`), else ValueError
   context.py      Context handed to every handler/job: repo_path, commit, variables, logger, data (free-form, shared by all jobs of a run; unsynchronised)
   registry.py     Registry: `on` (lifecycle hooks), `job` / `job()` / `job.needs(...)` (JobDecorator) and `needs(...)` (stashes needs on the function, also updates an already registered job) + jobs_in_order (validation, sequential order; DependencyError on unknown/cycle) / run_jobs (thread pool, optional `prepare` for git workspaces, a job starts when its `needs` are done, logs `Job X started/finished`), dispatch; module-level default_registry / on / job / needs
   runner/
@@ -82,7 +82,7 @@ Data flow: `Poller.poll_once` -> `Job(runner, commit)` -> `LocalExecutor.run` (c
 
 - **A run is keyed by its commit**: `builds_dir/<runner>/<commit>/` holds `repo/`, `job.log`, `workspaces/<job>`, `venvs/run`, `venvs/tree-<first job>` and `files/tree-<first job>`; nothing is shared between commits. The one shared case, same runner + same commit, is excluded by `runner/lock.py` (`try_commit_lock`, a non-blocking `flock` on `<commit>/run.lock` held by `LocalExecutor.run` for the whole run): the second run is skipped (`JobResult(skipped=True, reason=...)`, logged by the CLI callback) and must not touch the directory, in particular not open/truncate `job.log`. Executors pass that directory (`run_dir`) to the worker.
 - **Jobs connected by `needs` form a tree** (`Registry.job_trees`); each tree runs in its own process and venv, trees run in parallel, `ctx.data` is shared only inside a tree, a failing tree does not stop the others but fails the run. The tree process gets the runner's `pyci` via PYTHONPATH (a symlink dir containing only `pyci`), never an installed copy. `ci.py` is imported only inside project venvs (run venv + tree venvs), never by the runner's own Python.
-- **`pyci.shell` stays in the run directory**: every worker process gets `PYCI_RUN_DIR=<builds_dir>/<runner>/<commit>`; `shell` refuses a (symlink/`..` resolved) cwd outside it. It does not sandbox the command itself. Without the variable (outside the runner) nothing is checked.
+- **`pyci.command` stays in the run directory**: every worker process gets `PYCI_RUN_DIR=<builds_dir>/<runner>/<commit>`; `command` refuses a (symlink/`..` resolved) cwd outside it. It does not sandbox the command itself. Without the variable (outside the runner) nothing is checked.
 - **Files are per tree**: `Context.file_store` is a `FileStore` at `<run_dir>/files/tree-<first job>` (hooks: `files/hooks`), created empty by the tree/run process at start (`_fresh_file_store`); `for_job` keeps it, so git-workspace jobs share it. `Context(...)` without a store raises on `ctx.files`.
 - **Git settings are per job, resolved as job over pipeline-wide (`pyci.git`) over GitLab defaults.** A job with any setting runs in `<builds_dir>/<runner>/<commit>/workspaces/<job>` (`Context.for_job`: new `repo_path`, shared `data`/`variables`/`logger`); the shared checkout only exists to load `ci.py`. The framework stores settings, the runner (`runner/workspace.py`) acts on them: `Registry.run_jobs(..., prepare=)` is the seam.
 

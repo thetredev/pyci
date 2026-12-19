@@ -20,11 +20,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from pyci import Context, FileStore, Hook, HookType, Payload, default_registry
+from pyci.command import RUN_DIR_ENV
 from pyci.git_settings import ResolvedGitSettings
 from pyci.registry import WorkspacePreparer
 from pyci.runner.venv import ensure_venv, pyci_path_shim
 from pyci.runner.workspace import origin_url, prepare_workspace
-from pyci.shell import RUN_DIR_ENV
 
 PIPELINE_FILE = "ci.py"
 RUN_VENV = "run"
@@ -67,7 +67,7 @@ def _workspace_preparer(repo_path: Path, commit: str, run_dir: Path) -> Workspac
 def _venv_environment(venv_dir: Path, run_dir: Path) -> dict[str, str]:
     """The environment for a process running in the venv: the runner's `pyci` on PYTHONPATH, no outer venv.
 
-    `PYCI_RUN_DIR` names the run directory, which `pyci.shell` refuses to leave."""
+    `PYCI_RUN_DIR` names the run directory, which `pyci.command` refuses to leave."""
     environment = dict(os.environ)
     environment.pop("VIRTUAL_ENV", None)
     environment[RUN_DIR_ENV] = str(run_dir.resolve())
