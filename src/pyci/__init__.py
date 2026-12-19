@@ -2,20 +2,20 @@
 
 from pyci.context import Context
 from pyci.dependency import Dependency, NeedState, failed, succeeded
-from pyci.events import Event, EventType
 from pyci.files import FileStore
 from pyci.git_settings import GitStrategy, SubmoduleStrategy
+from pyci.hooks import Hook, HookType
 from pyci.registry import DependencyError, Handler, Registry, default_registry, git, job, needs, on
 
 __all__ = [
     "Context",
     "Dependency",
     "DependencyError",
-    "Event",
-    "EventType",
     "FileStore",
     "GitStrategy",
     "Handler",
+    "Hook",
+    "HookType",
     "NeedState",
     "Registry",
     "SubmoduleStrategy",

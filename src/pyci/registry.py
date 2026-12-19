@@ -1,4 +1,4 @@
-"""Registry: user code subscribes to lifecycle events with `on` and declares jobs with `job`."""
+"""Registry: user code subscribes to lifecycle hooks with `on` and declares jobs with `job`."""
 
 import os
 import time
@@ -11,7 +11,6 @@ from typing import Any, overload
 
 from pyci.context import Context
 from pyci.dependency import Dependency, JobFunction, NeedState
-from pyci.events import Event, EventType
 from pyci.git_settings import (
     GitConfig,
     GitSettings,
@@ -20,8 +19,9 @@ from pyci.git_settings import (
     SettingsBox,
     SubmoduleStrategy,
 )
+from pyci.hooks import Hook, HookType
 
-type Handler = Callable[[Context, Event], None]
+type Handler = Callable[[Context, Hook], None]
 type Need = JobFunction | str | Dependency
 type WorkspacePreparer = Callable[[str, ResolvedGitSettings, Context], Path]
 
@@ -96,29 +96,29 @@ class JobDecorator:
 class Registry:
     def __init__(self) -> None:
         self.job = JobDecorator(self)
-        self._handlers: defaultdict[EventType, list[Handler]] = defaultdict(list)
+        self._handlers: defaultdict[HookType, list[Handler]] = defaultdict(list)
         self._jobs: dict[str, tuple[JobFunction, tuple[Need, ...]]] = {}
         self._job_git: dict[str, GitSettings] = {}
         self._git_defaults = SettingsBox()
         self.git = GitConfig(self._git_defaults)
 
-    def on(self, event_type: EventType) -> Callable[[Handler], Handler]:
-        """Subscribe a handler to a lifecycle event (`job_started`, `job_finished`)."""
+    def on(self, hook_type: HookType) -> Callable[[Handler], Handler]:
+        """Subscribe a handler to a lifecycle hook (`job_started`, `job_finished`)."""
 
         def decorator(handler: Handler) -> Handler:
-            self._handlers[event_type].append(handler)
+            self._handlers[hook_type].append(handler)
             return handler
 
         return decorator
 
-    def handlers_for(self, event_type: EventType) -> list[Handler]:
-        return list(self._handlers[event_type])
+    def handlers_for(self, hook_type: HookType) -> list[Handler]:
+        return list(self._handlers[hook_type])
 
-    def dispatch(self, context: Context, event: Event) -> int:
-        """Run all handlers for the event in registration order; return how many ran."""
-        handlers = self.handlers_for(event.type)
+    def dispatch(self, context: Context, hook: Hook) -> int:
+        """Run all handlers for the hook in registration order; return how many ran."""
+        handlers = self.handlers_for(hook.type)
         for handler in handlers:
-            handler(context, event)
+            handler(context, hook)
         return len(handlers)
 
     def needs(self, *needs: Need) -> Callable[[JobFunction], JobFunction]:

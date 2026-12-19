@@ -245,8 +245,8 @@ def x(ctx): ...  # ctx.repo_path is x's own workspace
   not affected by them. Everything a run creates lives under `<builds_dir>/<runner>/<commit>/`, so runs of different commits never
   touch each other's directories (see "Job trees").
 
-Lifecycle hooks subscribe with `@pyci.on(EventType.JOB_STARTED)` / `@pyci.on(EventType.JOB_FINISHED)`
-(`(ctx, event)` handlers). `job_started` fires before the jobs; `job_finished` always fires, with
+Lifecycle hooks subscribe with `@pyci.on(HookType.JOB_STARTED)` / `@pyci.on(HookType.JOB_FINISHED)`
+(`(ctx, hook)` handlers). `job_started` fires before the jobs; `job_finished` always fires, with
 `status` (`success` | `failed`) in its payload.
 
 ## Runner

@@ -12,15 +12,15 @@ from pyci.runner.poller import Job
 
 PASSING = """
 import pyci
-from pyci import EventType
+from pyci import HookType
 
 @pyci.job()
 def test(ctx):
     (ctx.repo_path / "marker.txt").write_text(ctx.commit)
 
-@pyci.on(EventType.JOB_FINISHED)
-def done(ctx, event):
-    (ctx.repo_path / "status.txt").write_text(event.payload["status"])
+@pyci.on(HookType.JOB_FINISHED)
+def done(ctx, hook):
+    (ctx.repo_path / "status.txt").write_text(hook.payload["status"])
 """
 
 FAILING = PASSING.replace('(ctx.repo_path / "marker.txt").write_text(ctx.commit)', "raise RuntimeError")
@@ -262,13 +262,13 @@ def y(ctx):
 def other(ctx):
     (ctx.repo_path / "other.txt").write_text(str(ctx.files.path("abc.txt").exists()))
 
-@pyci.on(pyci.EventType.JOB_STARTED)
-def started(ctx, event):
+@pyci.on(pyci.HookType.JOB_STARTED)
+def started(ctx, hook):
     with ctx.files.open("hook.txt") as f:
         f.write("hello")
 
-@pyci.on(pyci.EventType.JOB_FINISHED)
-def finished(ctx, event):
+@pyci.on(pyci.HookType.JOB_FINISHED)
+def finished(ctx, hook):
     with ctx.files.open("hook.txt") as f:
         (ctx.repo_path / "hook.txt").write_text(f.read())
 """

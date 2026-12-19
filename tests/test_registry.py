@@ -9,9 +9,9 @@ import pytest
 from pyci import (
     Context,
     DependencyError,
-    Event,
-    EventType,
     GitStrategy,
+    Hook,
+    HookType,
     Registry,
     SubmoduleStrategy,
     failed,
@@ -29,37 +29,37 @@ def test_handlers_run_in_registration_order(context: Context) -> None:
     registry = Registry()
     calls: list[str] = []
 
-    @registry.on(EventType.JOB_STARTED)
-    def first(ctx: Context, event: Event) -> None:
+    @registry.on(HookType.JOB_STARTED)
+    def first(ctx: Context, hook: Hook) -> None:
         calls.append("first")
 
-    @registry.on(EventType.JOB_STARTED)
-    def second(ctx: Context, event: Event) -> None:
+    @registry.on(HookType.JOB_STARTED)
+    def second(ctx: Context, hook: Hook) -> None:
         calls.append("second")
 
-    assert registry.dispatch(context, Event(EventType.JOB_STARTED)) == 2
+    assert registry.dispatch(context, Hook(HookType.JOB_STARTED)) == 2
     assert calls == ["first", "second"]
 
 
-def test_dispatch_ignores_other_event_types(context: Context) -> None:
+def test_dispatch_ignores_other_hook_types(context: Context) -> None:
     registry = Registry()
 
-    @registry.on(EventType.JOB_STARTED)
-    def start(ctx: Context, event: Event) -> None:
+    @registry.on(HookType.JOB_STARTED)
+    def start(ctx: Context, hook: Hook) -> None:
         raise AssertionError("must not run")
 
-    assert registry.dispatch(context, Event(EventType.JOB_FINISHED)) == 0
+    assert registry.dispatch(context, Hook(HookType.JOB_FINISHED)) == 0
 
 
 def test_handler_receives_payload(context: Context) -> None:
     registry = Registry()
     seen: list[object] = []
 
-    @registry.on(EventType.JOB_STARTED)
-    def start(ctx: Context, event: Event) -> None:
-        seen.append(event.payload["job"])
+    @registry.on(HookType.JOB_STARTED)
+    def start(ctx: Context, hook: Hook) -> None:
+        seen.append(hook.payload["job"])
 
-    registry.dispatch(context, Event(EventType.JOB_STARTED, {"job": "42"}))
+    registry.dispatch(context, Hook(HookType.JOB_STARTED, {"job": "42"}))
     assert seen == ["42"]
 
 

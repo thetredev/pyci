@@ -1,4 +1,4 @@
-"""Worker process: loads the user's ci.py, fires the job lifecycle events and runs the job trees.
+"""Worker process: loads the user's ci.py, fires the job lifecycle hooks and runs the job trees.
 
 `python -m pyci.runner.worker <repo_path> <commit> [<run_dir>]` is the run itself. It first makes the
 project's "run" venv (`<run_dir>/venvs/run`, with the project's dependencies) and re-executes itself there
@@ -19,7 +19,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from pyci import Context, Event, EventType, FileStore, default_registry
+from pyci import Context, FileStore, Hook, HookType, default_registry
 from pyci.git_settings import ResolvedGitSettings
 from pyci.registry import WorkspacePreparer
 from pyci.runner.venv import ensure_venv, pyci_path_shim
@@ -133,15 +133,13 @@ def run_job(repo_path: Path, commit: str, run_dir: Path | None = None) -> bool:
     success = True
     try:
         load_pipeline(repo_path)
-        default_registry.dispatch(context, Event(EventType.JOB_STARTED))
+        default_registry.dispatch(context, Hook(HookType.JOB_STARTED))
         run_trees(repo_path, commit, run_dir, default_registry.job_trees())
     except Exception:
         context.logger.exception("Job failed")
         success = False
     finally:
-        default_registry.dispatch(
-            context, Event(EventType.JOB_FINISHED, {"status": "success" if success else "failed"})
-        )
+        default_registry.dispatch(context, Hook(HookType.JOB_FINISHED, {"status": "success" if success else "failed"}))
     return success
 
 

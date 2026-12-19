@@ -3,7 +3,7 @@
 import subprocess
 
 import pyci
-from pyci import Context, Event, EventType
+from pyci import Context, Hook, HookType
 
 
 def uv_run(ctx: Context, *args: str) -> None:
@@ -22,6 +22,6 @@ def test(ctx: Context) -> None:
     uv_run(ctx, "pytest", "-q")
 
 
-@pyci.on(EventType.JOB_FINISHED)
-def report(ctx: Context, event: Event) -> None:
-    ctx.logger.info("PyCI pipeline %s at %s", event.payload["status"], ctx.commit)
+@pyci.on(HookType.JOB_FINISHED)
+def report(ctx: Context, hook: Hook) -> None:
+    ctx.logger.info("PyCI pipeline %s at %s", hook.payload["status"], ctx.commit)

@@ -4,7 +4,7 @@ Guidance for AI coding agents working in this repository. Keep this file up to d
 
 ## Project overview
 
-`pyci` is a CI/CD system powered by native Python: a runner that watches git repositories and runs jobs, and a small framework (`pyci`) that the user's pipeline is written against. A repository's pipeline is a `ci.py` at its root that declares jobs with `@pyci.job` with `@pyci.job.needs(...)` / `@pyci.needs(...)` and may subscribe to lifecycle events with `@pyci.on(EventType.X)`. The runner and the user's pipeline are both applications built on the same `pyci` framework.
+`pyci` is a CI/CD system powered by native Python: a runner that watches git repositories and runs jobs, and a small framework (`pyci`) that the user's pipeline is written against. A repository's pipeline is a `ci.py` at its root that declares jobs with `@pyci.job` with `@pyci.job.needs(...)` / `@pyci.needs(...)` and may subscribe to lifecycle hooks with `@pyci.on(HookType.X)`. The runner and the user's pipeline are both applications built on the same `pyci` framework.
 
 - **`pyci-runner register --name N --url URL [--branch main] [--executor local]`** adds a `[[runners]]` entry to `config.toml`.
 - **`pyci-runner run`** polls every registered branch and starts a job for each new commit.
@@ -19,7 +19,7 @@ Guidance for AI coding agents working in this repository. Keep this file up to d
 - **Lint, format and types must pass**: `uv run ruff check .`, `uv run ruff format --check .`, `uv run ty check`.
 - **Use `uv`** for all dependency and Python management. Do not use bare `pip`, `python -m venv` or `poetry`.
 - **Use `.venv`** as the only working Python environment. Do not create other virtualenvs in the repo. `requires-python` is `>=3.15` (`.python-version`: 3.15).
-- **Document user-visible changes** in `README.md` (the `ci.py` API, events, `config.toml` keys, runner commands).
+- **Document user-visible changes** in `README.md` (the `ci.py` API, hooks, `config.toml` keys, runner commands).
 - **Keep this file up to date.** Any change that makes a statement here untrue, or adds something a future agent must know (modules, data flow, invariants, commands, tooling, test helpers, coverage rules), updates `AGENTS.md` in the same change. Never describe planned behaviour as existing.
 
 ## Environment setup
@@ -42,11 +42,11 @@ Runtime dependencies: none (standard library only; keep it that way unless there
 
 ```
 src/pyci/
-  __init__.py     public API: Context, Event, EventType, GitStrategy, SubmoduleStrategy, Handler, Registry, DependencyError, default_registry, on, job, needs, git, failed, succeeded
+  __init__.py     public API: Context, Hook, HookType, GitStrategy, SubmoduleStrategy, Handler, Registry, DependencyError, default_registry, on, job, needs, git, failed, succeeded
   git_settings.py GitStrategy/SubmoduleStrategy (StrEnums), GitSettings (as declared) / ResolvedGitSettings, GitConfig (`pyci.git`) + SubmoduleConfig; validation of depth/constants
   files.py        FileStore: `ctx.files.open` (default mode a+ with seek(0)) / `path`; names must stay inside the root
   dependency.py   `failed(x)` / `succeeded(x)` -> Dependency(job, NeedState): conditional `needs` entries (a plain need is not a Dependency)
-  events.py       EventType (StrEnum of lifecycle events), Event (frozen dataclass: type, payload)
+  hooks.py        HookType (StrEnum of lifecycle hook hooks), Hook (frozen dataclass: type, payload)
   context.py      Context handed to every handler/job: repo_path, commit, variables, logger, data (free-form, shared by all jobs of a run; unsynchronised)
   registry.py     Registry: `on` (lifecycle hooks), `job` / `job()` / `job.needs(...)` (JobDecorator) and `needs(...)` (stashes needs on the function, also updates an already registered job) + jobs_in_order (validation, sequential order; DependencyError on unknown/cycle) / run_jobs (thread pool, optional `prepare` for git workspaces, a job starts when its `needs` are done, logs `Job X started/finished`), dispatch; module-level default_registry / on / job / needs
   runner/
