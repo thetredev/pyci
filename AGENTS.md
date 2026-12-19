@@ -1,0 +1,103 @@
+# AGENTS.md
+
+Guidance for AI coding agents working in this repository. Keep this file up to date (see "Mandatory rules").
+
+## Project overview
+
+`pyci` is a CI/CD system powered by native Python: a runner that watches git repositories and runs jobs, and a small framework (`pyci`) that the user's pipeline is written against. A repository's pipeline is a `ci.py` at its root that subscribes to lifecycle events with `@pyci.on(EventType.X)`. The runner and the user's pipeline are both applications built on the same `pyci` framework.
+
+- **`pyci-runner register --name N --url URL [--branch main] [--executor local]`** adds a `[[runners]]` entry to `config.toml`.
+- **`pyci-runner run`** polls every registered branch and starts a job for each new commit.
+- Events fire in order: `job_started`, `build`, `test`, `publish`, then `job_finished` (always fires, payload `status` = `success` | `failed`). The first failing handler stops the job.
+- This repository's own `ci.py` is PyCI's pipeline (lint on `build`, pytest on `test`), written as user code.
+
+## Mandatory rules
+
+- **Tests are required.** Every function or member implementation and every behavioral change must come with `pytest` test case(s). A change is not done until its tests exist and pass.
+- **Test runs are under a timeout.** Every `pytest` run an agent starts is wrapped in `timeout 300` (for example `timeout 300 uv run pytest -q --no-cov`), so a hang is stopped and reported. A run that hits the timeout is a failure to investigate, not to re-run with a longer limit.
+- **Coverage must stay at or above 80%** (total). The gate in `pyproject.toml` (`[tool.coverage.report] fail_under`) is **98** so that a drop is noticed; do not leave a new branch untested.
+- **Lint, format and types must pass**: `uv run ruff check .`, `uv run ruff format --check .`, `uv run ty check`.
+- **Use `uv`** for all dependency and Python management. Do not use bare `pip`, `python -m venv` or `poetry`.
+- **Use `.venv`** as the only working Python environment. Do not create other virtualenvs in the repo. `requires-python` is `>=3.15` (`.python-version`: 3.15).
+- **Document user-visible changes** in `README.md` (the `ci.py` API, events, `config.toml` keys, runner commands).
+- **Keep this file up to date.** Any change that makes a statement here untrue, or adds something a future agent must know (modules, data flow, invariants, commands, tooling, test helpers, coverage rules), updates `AGENTS.md` in the same change. Never describe planned behaviour as existing.
+
+## Environment setup
+
+```bash
+uv sync                                   # creates .venv and installs project + dev dependencies
+```
+
+```bash
+uv run pytest                             # includes coverage (terminal, HTML/XML/JUnit under coverage/); gate is fail_under
+timeout 300 uv run pytest -q --no-cov -x  # quick run while iterating, then a full run with coverage before finishing
+uv run ruff check .                       # lint (rules: E,F,I,UP,B,SIM,RUF)
+uv run ruff format .                      # format (line length 120)
+uv run ty check                           # types of src/ and tests/
+```
+
+Runtime dependencies: none (standard library only; keep it that way unless there is a strong reason). Dev tools: `uv add --dev <pkg>`. Commit `pyproject.toml` and `uv.lock` together.
+
+## Architecture
+
+```
+src/pyci/
+  __init__.py     public API: Context, Event, EventType, Handler, Registry, default_registry, on
+  events.py       EventType (StrEnum of lifecycle events), Event (frozen dataclass: type, payload)
+  context.py      Context handed to every handler: repo_path, commit, variables, logger
+  registry.py     Registry: `on` decorator, handlers_for, dispatch (registration order); module-level default_registry / on
+  runner/
+    cli.py        `pyci-runner` entry point (register, run); wires config -> Poller -> executor
+    config.py     config.toml (GitLab Runner layout): Config, RunnerConfig, load_config, register_runner
+    git.py        remote_head(url, branch): `git ls-remote` wrapper
+    poller.py     Poller: polls runners, submits a Job per new commit to a ThreadPoolExecutor(concurrent)
+    executors/
+      base.py     Executor Protocol, JobResult(success, log_path)
+      local.py    LocalExecutor: clone/fetch/checkout into builds_dir/<runner>/<commit>/repo, run the worker, log to job.log
+    worker.py     `python -m pyci.runner.worker <repo_path> <commit>`: imports ci.py, dispatches the stages
+ci.py             this project's own pipeline (user code on top of the framework)
+versioning.py     hatchling metadata hook: version from git tags via setuptools-scm
+tests/            mirrors src/ (tests/runner/ for the runner)
+```
+
+Data flow: `Poller.poll_once` -> `Job(runner, commit)` -> `LocalExecutor.run` (clone, `git checkout --force <commit>`) -> subprocess `pyci.runner.worker` with `cwd=repo_path` -> `load_pipeline` imports `ci.py` (its `@on` handlers register on `default_registry`) -> `run_job` dispatches `job_started`, `build`, `test`, `publish`, and always `job_finished`.
+
+## Invariants: do not break these
+
+- **Paths handed to the worker are absolute.** The worker runs with `cwd=repo_path`, so a relative `repo_path` (`builds_dir` is relative by default) would be resolved twice and `ci.py` would not be found. `LocalExecutor.run` resolves it.
+- **`job_finished` always fires**, with `status` in its payload, even when loading `ci.py` or an earlier stage failed. The first failing handler stops the remaining stages.
+- **Handlers run in registration order**, and `Registry.dispatch` returns how many ran.
+- **The runner and the user's pipeline share one installation of `pyci`** (the worker runs in the runner's venv via `sys.executable`), so `default_registry` is the same object for both.
+- **A failing poll or job never kills the runner**: `Poller` logs and continues; one runner's failure does not affect the others.
+- **`pyci` (framework) must not import from `pyci.runner`.** User pipelines depend on the framework only.
+- **The job log is the job's output**: every subprocess of a job writes stdout and stderr to `job.log`.
+
+## Python conventions
+
+Follow the existing code when it differs from these defaults.
+
+- Modern syntax for Python 3.15 (`X | None`, `type` aliases, `StrEnum`, `slots=True` dataclasses).
+- Type hints on all public functions, methods and members. Extension points are `Protocol`s (`Executor`); test fakes satisfy them structurally. `ty check` must pass.
+- Keep modules small and focused. Pass settings as values (`Config`, `RunnerConfig`, `Job`), not `argparse.Namespace`; keep logic importable so it is testable without invoking the CLI.
+- `snake_case` for functions and variables, `PascalCase` for classes, `UPPER_SNAKE_CASE` for constants.
+- Handle errors explicitly: raise specific exceptions with actionable messages; do not swallow exceptions silently (the runner's top-level handlers log with `logger.exception`).
+- No mutable default arguments or global mutable state beyond `default_registry`.
+- Imports at module top level; no `import *`. Line length is 120; run `uv run ruff format` rather than reformatting by hand.
+
+## Testing conventions
+
+- Tests live under `tests/`, named `test_*.py`, and follow the module they cover (`tests/runner/test_poller.py` for `runner/poller.py`, `test_worker_executor.py` for the worker and executors, ...).
+- Tests run without network access or a real git server. Use a local bare repository under `tmp_path` or inject fakes (`Poller` takes a `resolve_head` callable; executors take a `builds_dir`). Never clone the URLs of a real `config.toml`.
+- Use `tmp_path` and `monkeypatch` for filesystem and environment interaction.
+- Cover success and failure paths (missing `ci.py`, failing handler, failing checkout, `job_finished` after a failure).
+- Keep tests deterministic: no wall-clock sleeps (wait on `threading.Event` or call `poll_once` directly), no unseeded randomness, no reliance on test order.
+- Regression tests for path handling use a relative `builds_dir`.
+
+## Repository hygiene
+
+- **Never commit, amend, tag or push yourself.** Leave changes in the working tree for the user to review. Do not stage files either, unless the user explicitly asks for that action.
+- Do not commit `.venv/`, caches (`__pycache__/`, `.pytest_cache/`, `.ruff_cache/`, `.coverage`), `coverage/` or `dist/`. Also keep `builds/` (job checkouts and logs) and the local `config.toml` (it holds the user's repository URLs) out of commits.
+- Never commit credentials, tokens or private hostnames. Runner URLs with embedded credentials do not belong in the repository.
+- `/testing`, `/OUTLINE.md` and `/public` are git-ignored personal or generated paths: do not touch them.
+- Keep changes minimal and scoped to the task; do not reformat unrelated files.
+- Before reporting a task complete, run the full suite with coverage (`timeout 300 uv run pytest`) and the three lint commands, and report the actual results, including failures.

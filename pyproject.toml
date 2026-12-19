@@ -1,0 +1,75 @@
+[project]
+name = "pyci"
+version = "0.1.0"
+description = "A CI/CD system powered by native Python."
+readme = "README.md"
+requires-python = ">=3.15"
+dependencies = []
+
+[project.scripts]
+pyci-runner = "pyci.runner.cli:main"
+
+[dependency-groups]
+dev = ["setuptools-scm>=10.3.4,<11", "hatchling>=1.33.0,<2", "pytest>=8", "pytest-cov>=6", "ruff>=0.8", "ty>=0.0.1a1"]
+
+[build-system]
+# versioning.py imports setuptools_scm itself (hatch-vcs is not used: no [tool.hatch.version]). Bounded, so a new
+# major of the build tools cannot change a build without a change here.
+requires = ["hatchling>=1.33.0,<2", "setuptools-scm>=10.3.4,<11"]
+build-backend = "hatchling.build"
+
+# The version comes from git: the last tag, plus `rc1` for commits after it (see versioning.py).
+[tool.hatch.metadata.hooks.custom]
+path = "versioning.py"
+
+# Be explicit about the distribution name
+[tool.hatch.build.targets.wheel]
+packages = ["src/pyci"]
+
+# The source distribution lists what it ships. Without this, hatchling takes every file that git does not ignore:
+# untracked local files (.cache/, editor and agent settings) and the maintainer's working documents would be in it.
+[tool.hatch.build.targets.sdist]
+include = [
+    "/pyproject.toml",
+    "/uv.lock",
+    "/versioning.py",
+    "/README.md",
+    "/LICENSE",
+    "/AGENTS.md",
+    "/src",
+    "/tests",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov --cov-report=term-missing --cov-report=html:coverage/html --junitxml=coverage/junit.xml --cov-report=xml:coverage/cobertura.xml"
+
+[tool.coverage.run]
+source = ["pyci"]
+branch = true
+# The default `.coverage` (git-ignored); not inside the HTML directory, which CI publishes.
+data_file = "coverage/.coverage"
+
+[tool.coverage.report]
+show_missing = true
+# The suite is at 100 %; the gate is close to it, so a drop is noticed (AGENTS.md: 80 % is the floor).
+fail_under = 98
+
+[tool.coverage.html]
+directory = "coverage/html"
+
+[tool.ruff]
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pyci"]
+
+[tool.ty.environment]
+python = ".venv"
+
+[tool.ty.src]
+include = ["src", "tests"]
