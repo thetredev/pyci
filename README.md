@@ -42,6 +42,47 @@ dependency, a cycle or a duplicate job name fails the run (`pyci.DependencyError
 it, later jobs read, change or remove it. It is one shared object, so only touch it in jobs ordered
 by `needs`; independent jobs running in parallel must not race on it.
 
+### Job trees and virtual environments
+
+Jobs connected through `needs` (in either direction) form a *tree*; jobs that need nothing and are needed by
+nothing are trees of their own. Every tree runs in its own process and its own virtual environment,
+`<builds_dir>/<runner>/<commit>/venvs/tree-<first job>`, and all trees run in parallel:
+
+```python
+@pyci.job
+def a(ctx): ...
+
+
+@pyci.job.needs(a)
+def b(ctx): ...  # tree 1: a and b share one venv, one process and `ctx.data`
+
+
+@pyci.job
+def c(ctx): ...  # tree 2
+
+
+@pyci.job
+def d(ctx): ...  # tree 3
+```
+
+- The venv is made with `uv` (so `uv` must be on the runner's `PATH`): `uv sync` when the repository has a
+  `pyproject.toml` (its dependencies end up in the venv), a bare `uv venv` otherwise. PyCI itself is not
+  installed: the runner's own `pyci` is put on `PYTHONPATH`, so pipeline and runner always use the same version.
+- `ci.py` is imported twice: by the runner's Python to discover the jobs and trees, and again inside each
+  tree's venv. Imports that only exist in the project's dependencies therefore belong inside the jobs.
+- `ctx.data` is shared within a tree only. A failing tree stops its own remaining jobs, the other trees keep
+  running, and the run fails (`job_finished` with `status` `failed`).
+- `job_started` and `job_finished` handlers run in the runner's process, not in a tree.
+- Locking by commit: all directories of a run are keyed by the commit hash, so different commits, and
+  different runners, run at the same time without ever sharing a directory. The one case that does share one,
+  the same runner on the same commit twice (e.g. two runner processes, or a restart mid-run), is not allowed
+  to overlap: the executor holds an exclusive `flock` on `<builds_dir>/<runner>/<commit>/run.lock` for the
+  whole run, and a second run is **skipped** (not queued) with a warning such as
+  `Job app@<commit> skipped: another run of runner 'app' on commit <commit> is already in progress`. The
+  skipped run does not touch the directory, so the running job's `job.log` stays intact. Once the first run is
+  over, the same commit can run again. The lock works across processes and is released by the OS if the holder
+  dies. It relies on `fcntl`, so Windows is not supported.
+
 ### Git settings
 
 GitLab Runner's `GIT_STRATEGY`, `GIT_DEPTH`, `GIT_SUBMODULE_STRATEGY` and `GIT_SUBMODULE_DEPTH` are set
@@ -67,12 +108,13 @@ def x(ctx): ...  # ctx.repo_path is x's own workspace
   operations) and `EMPTY` (a new empty directory). Submodules: `pyci.git.submodules.NONE` (default), `NORMAL`,
   `RECURSIVE`. Depth is an int; `None` or `0` means full history. Values must be these constants/ints.
 - A job with any git setting (its own or pipeline-wide) gets its own workspace,
-  `<builds_dir>/<runner>/workspaces/<job name>`, which persists across commits (that is what makes `FETCH`
-  and `NONE` useful). `ctx.repo_path` points there, while `ctx.data`, `ctx.variables` and `ctx.logger` stay
+  `<builds_dir>/<runner>/<commit>/workspaces/<job name>`, which survives repeated runs of the same commit
+  (that is what makes `FETCH` and `NONE` useful there). `ctx.repo_path` points there, while `ctx.data`, `ctx.variables` and `ctx.logger` stay
   shared. Jobs without any git setting use the run's shared checkout, as before. Setting
   `pyci.git.*` therefore moves every job into a workspace.
 - The shared checkout is what `ci.py` is loaded from, so it is made before any setting can be read and is
-  not affected by them. Runs of the same runner that overlap in time share its workspaces.
+  not affected by them. Everything a run creates lives under `<builds_dir>/<runner>/<commit>/`, so runs of different commits never
+  touch each other's directories (see "Job trees").
 
 Lifecycle hooks subscribe with `@pyci.on(EventType.JOB_STARTED)` / `@pyci.on(EventType.JOB_FINISHED)`
 (`(ctx, event)` handlers). `job_started` fires before the jobs; `job_finished` always fires, with

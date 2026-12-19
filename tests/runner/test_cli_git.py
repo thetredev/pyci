@@ -64,3 +64,23 @@ def test_job_callback_logs_result(caplog: pytest.LogCaptureFixture, tmp_path: Pa
     finally:
         del cli.EXECUTORS["fake"]
     assert "succeeded" in caplog.text
+
+
+def test_job_callback_logs_why_a_job_was_skipped(caplog: pytest.LogCaptureFixture, tmp_path: Path) -> None:
+    class SkippingExecutor:
+        def __init__(self, builds_dir: Path) -> None:
+            pass
+
+        def run(self, job: Job) -> JobResult:
+            return JobResult(False, tmp_path / "job.log", skipped=True, reason="because of reasons")
+
+    cli.EXECUTORS["skipping"] = SkippingExecutor
+    try:
+        callback = cli.make_job_callback(Config(builds_dir=tmp_path))
+        with caplog.at_level("INFO", logger="pyci.runner"):
+            callback(Job(RunnerConfig("app", "u", executor="skipping"), "abc"))
+    finally:
+        del cli.EXECUTORS["skipping"]
+    assert "app@abc skipped: because of reasons" in caplog.text
+    assert "succeeded" not in caplog.text
+    assert "failed" not in caplog.text

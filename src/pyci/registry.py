@@ -3,7 +3,7 @@
 import os
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import replace
 from pathlib import Path
@@ -195,8 +195,35 @@ class Registry:
             visit(name)
         return [(name, self._jobs[name][0]) for name in ordered]
 
+    def job_trees(self) -> list[list[str]]:
+        """Group the jobs into trees: jobs connected through `needs` (in either direction) form one tree.
+
+        Trees are ordered by their first declared job; the jobs of a tree are in declaration order.
+        """
+        needs = self._resolve_needs()
+        names = [name for name, _ in self.jobs_in_order()]
+        parent = {name: name for name in names}
+
+        def find(name: str) -> str:
+            while parent[name] != name:
+                parent[name] = parent[parent[name]]
+                name = parent[name]
+            return name
+
+        for name, needed in needs.items():
+            for need in needed:
+                parent[find(name)] = find(need)
+        trees: dict[str, list[str]] = {}
+        for name in self._jobs:  # declaration order
+            trees.setdefault(find(name), []).append(name)
+        return list(trees.values())
+
     def run_jobs(
-        self, context: Context, max_workers: int | None = None, prepare: WorkspacePreparer | None = None
+        self,
+        context: Context,
+        max_workers: int | None = None,
+        prepare: WorkspacePreparer | None = None,
+        only: Collection[str] | None = None,
     ) -> int:
         """Run the jobs in parallel threads, each starting as soon as all its `needs` have finished.
 
@@ -205,9 +232,18 @@ class Registry:
 
         A job with git settings runs in a workspace made by `prepare(name, settings, context)` (its
         Context has that path as `repo_path`); without `prepare`, or without settings, it runs in `context`.
+        `only` restricts the run to those jobs, which must include everything they need (e.g. one tree).
         """
         ordered = self.jobs_in_order()  # validates names and cycles before anything runs
         needs = self._resolve_needs()
+        if only is not None:
+            unknown = set(only) - set(self._jobs)
+            if unknown:
+                raise DependencyError(f"unknown jobs: {sorted(unknown)}")
+            missing = {need for name in only for need in needs[name]} - set(only)
+            if missing:
+                raise DependencyError(f"jobs {sorted(only)} also need {sorted(missing)}")
+            ordered = [(name, function) for name, function in ordered if name in only]
         functions = dict(ordered)
         pending = [name for name, _ in ordered]
         done: set[str] = set()

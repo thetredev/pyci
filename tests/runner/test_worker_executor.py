@@ -129,7 +129,7 @@ def test_run_job_prepares_workspaces_for_jobs_with_git_settings(tmp_path: Path) 
     repo = tmp_path / "builds" / "app" / commit / "repo"
     subprocess.run(["git", "clone", "--quiet", str(origin), str(repo)], check=True)
     workspaces = tmp_path / "workspaces"
-    assert worker.run_job(repo, commit, workspaces)
+    assert worker.run_job(repo, commit, tmp_path)
     assert (workspaces / "default_tree" / "default.txt").read_text() == "fetched"
     assert not (repo / "default.txt").exists()
     assert (workspaces / "cloned" / "marker.txt").read_text() == "\nimpor{'seen': 'default_tree'}"
@@ -141,8 +141,8 @@ def test_worker_main_accepts_workspaces_dir(tmp_path: Path) -> None:
     commit = make_repo(origin, GIT_JOBS)
     repo = tmp_path / "repo"
     subprocess.run(["git", "clone", "--quiet", str(origin), str(repo)], check=True)
-    assert worker.main([str(repo), commit, str(tmp_path / "ws")]) == 0
-    assert (tmp_path / "ws" / "cloned").is_dir()
+    assert worker.main([str(repo), commit, str(tmp_path / "run")]) == 0
+    assert (tmp_path / "run" / "workspaces" / "cloned").is_dir()
 
 
 def test_local_executor_runs_git_jobs_end_to_end(tmp_path: Path) -> None:
@@ -151,4 +151,95 @@ def test_local_executor_runs_git_jobs_end_to_end(tmp_path: Path) -> None:
     job = Job(RunnerConfig("app", str(origin)), commit)
     result = LocalExecutor(tmp_path / "builds").run(job)
     assert result.success, result.log_path.read_text()
-    assert (tmp_path / "builds" / "app" / "workspaces" / "cloned" / "marker.txt").exists()
+    assert (tmp_path / "builds" / "app" / commit / "workspaces" / "cloned" / "marker.txt").exists()
+
+
+TREES = """
+import sys
+import pyci
+
+def record(ctx, name):
+    (ctx.repo_path / f"{name}.prefix").write_text(sys.prefix)
+
+@pyci.job
+def a(ctx): record(ctx, "a")
+
+@pyci.job.needs(a)
+def b(ctx): record(ctx, "b")
+
+@pyci.job
+def c(ctx): record(ctx, "c")
+
+@pyci.job
+def d(ctx): record(ctx, "d")
+"""
+
+
+def test_each_job_tree_runs_in_its_own_venv(tmp_path: Path) -> None:
+    repo = tmp_path / "builds" / "app" / "abc" / "repo"
+    make_repo(tmp_path / "origin", TREES)
+    subprocess.run(["git", "clone", "--quiet", str(tmp_path / "origin"), str(repo)], check=True)
+    assert worker.run_job(repo, "abc", repo.parent)
+    prefixes = {name: (repo / f"{name}.prefix").read_text() for name in "abcd"}
+    assert prefixes["a"] == prefixes["b"]  # a tree shares its venv
+    assert len({prefixes["a"], prefixes["c"], prefixes["d"]}) == 3  # other trees get their own
+    venvs = repo.parent / "venvs"
+    assert sorted(entry.name for entry in venvs.iterdir()) == ["tree-a", "tree-c", "tree-d"]
+    assert {Path(prefix) for prefix in prefixes.values()} == {venvs / f"tree-{name}" for name in "acd"}
+
+
+def test_a_failing_tree_does_not_stop_the_others(tmp_path: Path) -> None:
+    source = TREES.replace('def c(ctx): record(ctx, "c")', "def c(ctx): raise RuntimeError")
+    repo = tmp_path / "repo"
+    make_repo(repo, source)
+    assert not worker.run_job(repo, "abc")
+    assert (repo / "d.prefix").exists()
+    assert (repo / "b.prefix").exists()
+    assert not (repo / "c.prefix").exists()
+
+
+def test_run_trees_without_jobs_is_a_noop(tmp_path: Path) -> None:
+    worker.run_trees(tmp_path, "abc", tmp_path, [])
+
+
+def test_run_trees_reports_the_failed_trees(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worker, "_run_tree_process", lambda repo, commit, run_dir, tree: tree[0] != "bad")
+    with pytest.raises(worker.PipelineError, match="'bad'"):
+        worker.run_trees(tmp_path, "abc", tmp_path, [["good"], ["bad", "x"]])
+
+
+def test_tree_process_that_cannot_start_counts_as_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(venv_dir: Path, repo_path: Path) -> Path:
+        raise subprocess.CalledProcessError(1, "uv")
+
+    monkeypatch.setattr(worker, "ensure_venv", broken)
+    assert not worker._run_tree_process(tmp_path, "abc", tmp_path, ["a"])
+
+
+def test_run_tree_runs_only_its_jobs_in_this_process(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    make_repo(repo, TREES)
+    assert worker.run_tree(repo, "abc", tmp_path, ["a", "b"])
+    assert (repo / "b.prefix").exists()
+    assert not (repo / "c.prefix").exists()
+
+
+def test_run_tree_reports_a_failure(tmp_path: Path) -> None:
+    assert not worker.run_tree(tmp_path, "abc", tmp_path, ["a"])  # no ci.py
+
+
+def test_worker_main_runs_a_single_tree(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    make_repo(repo, TREES)
+    assert worker.main(["--jobs", "c", str(repo), "abc", str(tmp_path)]) == 0
+    assert (repo / "c.prefix").exists()
+    assert not (repo / "d.prefix").exists()
+
+
+def test_run_tree_prepares_workspaces_under_the_run_dir(tmp_path: Path) -> None:
+    origin = tmp_path / "origin"
+    commit = make_repo(origin, GIT_JOBS)
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "clone", "--quiet", str(origin), str(repo)], check=True)
+    assert worker.run_tree(repo, commit, tmp_path / "run", ["emptied"])
+    assert (tmp_path / "run" / "workspaces" / "emptied").is_dir()

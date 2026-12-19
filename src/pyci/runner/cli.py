@@ -25,6 +25,15 @@ def make_job_callback(config: Config) -> JobCallback:
     def execute_job(job: Job) -> None:
         executor = EXECUTORS[job.runner.executor](config.builds_dir)
         result = executor.run(job)
+        if result.skipped:
+            logger.warning(
+                "Job %s@%s skipped: %s (log of the running job: %s)",
+                job.runner.name,
+                job.commit,
+                result.reason,
+                result.log_path,
+            )
+            return
         outcome = "succeeded" if result.success else "failed"
         logger.info("Job %s@%s %s (log: %s)", job.runner.name, job.commit, outcome, result.log_path)
 

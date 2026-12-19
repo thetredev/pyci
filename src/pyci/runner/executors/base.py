@@ -9,6 +9,8 @@ from pyci.runner.poller import Job
 class JobResult:
     success: bool
     log_path: Path
+    skipped: bool = False  # the job did not run; `success` is False and `reason` says why
+    reason: str | None = None
 
 
 class Executor(Protocol):

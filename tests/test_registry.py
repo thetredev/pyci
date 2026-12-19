@@ -426,3 +426,46 @@ def test_failing_workspace_preparation_fails_the_job(context: Context) -> None:
 
     with pytest.raises(RuntimeError, match="clone failed"):
         registry.run_jobs(context, prepare=prepare)
+
+
+def test_job_trees_group_jobs_connected_through_needs() -> None:
+    registry = Registry()
+    _job(registry, [], "a", needs=["b"])
+    _job(registry, [], "c")
+    _job(registry, [], "b")
+    _job(registry, [], "d")
+    _job(registry, [], "e", needs=["c"])
+    assert registry.job_trees() == [["a", "b"], ["c", "e"], ["d"]]
+
+
+def test_job_trees_join_through_shared_dependencies() -> None:
+    registry = Registry()
+    _job(registry, [], "x", needs=["base"])
+    _job(registry, [], "y", needs=["base"])
+    _job(registry, [], "base")
+    _job(registry, [], "other")
+    assert registry.job_trees() == [["x", "y", "base"], ["other"]]
+
+
+def test_job_trees_of_nothing_is_empty() -> None:
+    assert Registry().job_trees() == []
+
+
+def test_run_jobs_only_runs_the_given_tree(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    _job(registry, calls, "a")
+    _job(registry, calls, "b", needs=["a"])
+    _job(registry, calls, "c")
+    assert registry.run_jobs(context, only=["a", "b"]) == 2
+    assert calls == ["a", "b"]
+
+
+def test_run_jobs_only_must_be_closed_under_needs(context: Context) -> None:
+    registry = Registry()
+    _job(registry, [], "a")
+    _job(registry, [], "b", needs=["a"])
+    with pytest.raises(DependencyError, match="also need"):
+        registry.run_jobs(context, only=["b"])
+    with pytest.raises(DependencyError, match="unknown jobs"):
+        registry.run_jobs(context, only=["nope"])

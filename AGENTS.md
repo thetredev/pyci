@@ -53,10 +53,12 @@ src/pyci/
     git.py        remote_head(url, branch): `git ls-remote` wrapper
     poller.py     Poller: polls runners, submits a Job per new commit to a ThreadPoolExecutor(concurrent)
     executors/
-      base.py     Executor Protocol, JobResult(success, log_path)
+      base.py     Executor Protocol, JobResult(success, log_path, skipped, reason)
       local.py    LocalExecutor: clone/fetch/checkout into builds_dir/<runner>/<commit>/repo, run the worker, log to job.log
+    lock.py       try_commit_lock(run_dir): non-blocking exclusive flock context manager yielding whether it was acquired
+    venv.py       ensure_venv (uv sync / uv venv per tree), pyci_path_shim (symlink dir for PYTHONPATH), python_path
     workspace.py  prepare_workspace(workspace, settings, url, commit): GIT_STRATEGY/depth/submodule semantics via the git CLI; origin_url
-    worker.py     `python -m pyci.runner.worker <repo_path> <commit> [<workspaces_dir>]`: imports ci.py, fires `job_started`, runs the jobs (jobs with git settings in their own workspace via `prepare_workspace`)
+    worker.py     `python -m pyci.runner.worker <repo_path> <commit> [<run_dir>]`: imports ci.py, fires `job_started`, runs every job tree in its own venv + subprocess (`--jobs a,b` is that subprocess: `run_jobs(only=)`; git-setting jobs get a workspace via `prepare_workspace`), fires `job_finished`
 ci.py             this project's own pipeline (user code on top of the framework)
 versioning.py     hatchling metadata hook: version from git tags via setuptools-scm
 tests/            mirrors src/ (tests/runner/ for the runner)
@@ -74,7 +76,9 @@ Data flow: `Poller.poll_once` -> `Job(runner, commit)` -> `LocalExecutor.run` (c
 - **`pyci` (framework) must not import from `pyci.runner`.** User pipelines depend on the framework only.
 - **The job log is the job's output**: every subprocess of a job writes stdout and stderr to `job.log`.
 
-- **Git settings are per job, resolved as job over pipeline-wide (`pyci.git`) over GitLab defaults.** A job with any setting runs in `<builds_dir>/<runner>/workspaces/<job>` (`Context.for_job`: new `repo_path`, shared `data`/`variables`/`logger`); the shared checkout only exists to load `ci.py`. The framework stores settings, the runner (`runner/workspace.py`) acts on them: `Registry.run_jobs(..., prepare=)` is the seam.
+- **A run is keyed by its commit**: `builds_dir/<runner>/<commit>/` holds `repo/`, `job.log`, `workspaces/<job>` and `venvs/tree-<first job>`; nothing is shared between commits. The one shared case, same runner + same commit, is excluded by `runner/lock.py` (`try_commit_lock`, a non-blocking `flock` on `<commit>/run.lock` held by `LocalExecutor.run` for the whole run): the second run is skipped (`JobResult(skipped=True, reason=...)`, logged by the CLI callback) and must not touch the directory, in particular not open/truncate `job.log`. Executors pass that directory (`run_dir`) to the worker.
+- **Jobs connected by `needs` form a tree** (`Registry.job_trees`); each tree runs in its own process and venv, trees run in parallel, `ctx.data` is shared only inside a tree, a failing tree does not stop the others but fails the run. The tree process gets the runner's `pyci` via PYTHONPATH (a symlink dir containing only `pyci`), never an installed copy. `ci.py` must be importable by the runner's Python for discovery.
+- **Git settings are per job, resolved as job over pipeline-wide (`pyci.git`) over GitLab defaults.** A job with any setting runs in `<builds_dir>/<runner>/<commit>/workspaces/<job>` (`Context.for_job`: new `repo_path`, shared `data`/`variables`/`logger`); the shared checkout only exists to load `ci.py`. The framework stores settings, the runner (`runner/workspace.py`) acts on them: `Registry.run_jobs(..., prepare=)` is the seam.
 
 ## Python conventions
 

@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from pyci.runner.executors.base import JobResult
+from pyci.runner.lock import try_commit_lock
 from pyci.runner.poller import Job
 
 
@@ -14,12 +15,17 @@ class LocalExecutor:
 
     def run(self, job: Job) -> JobResult:
         job_dir = self._builds_dir / job.runner.name / job.commit
-        job_dir.mkdir(parents=True, exist_ok=True)
         repo_path = (job_dir / "repo").resolve()
         log_path = job_dir / "job.log"
 
-        with log_path.open("w") as log:
-            success = self._checkout(job, repo_path, log) and self._run_pipeline(job, repo_path, log)
+        # Same runner + same commit means the same directory, so only one run at a time. A second one
+        # is skipped without touching the directory, in particular without truncating the running job's log.
+        with try_commit_lock(job_dir) as acquired:
+            if not acquired:
+                reason = f"another run of runner {job.runner.name!r} on commit {job.commit} is already in progress"
+                return JobResult(False, log_path, skipped=True, reason=reason)
+            with log_path.open("w") as log:
+                success = self._checkout(job, repo_path, log) and self._run_pipeline(job, repo_path, log)
         return JobResult(success, log_path)
 
     @staticmethod
@@ -34,6 +40,8 @@ class LocalExecutor:
         )
 
     def _run_pipeline(self, job: Job, repo_path: Path, log) -> bool:
-        workspaces_dir = (self._builds_dir / job.runner.name / "workspaces").resolve()
-        command = [sys.executable, "-m", "pyci.runner.worker", repo_path, job.commit, workspaces_dir]
+        run_dir = (
+            repo_path.parent
+        )  # builds_dir/<runner>/<commit>: workspaces/ and venvs/ live here, keyed by the commit
+        command = [sys.executable, "-m", "pyci.runner.worker", repo_path, job.commit, run_dir]
         return self._run(command, log, repo_path)
