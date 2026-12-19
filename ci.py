@@ -1,13 +1,11 @@
 """PyCI's own pipeline, written as user code on top of the PyCI framework."""
 
-import subprocess
-
 import pyci
 from pyci import Context, Hook, HookType
 
 
 def uv_run(ctx: Context, *args: str) -> None:
-    subprocess.run(["uv", "run", *args], cwd=ctx.repo_path, check=True)
+    pyci.shell("uv run", *args)
 
 
 @pyci.job

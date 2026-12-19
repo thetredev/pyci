@@ -245,6 +245,24 @@ def x(ctx): ...  # ctx.repo_path is x's own workspace
   not affected by them. Everything a run creates lives under `<builds_dir>/<runner>/<commit>/`, so runs of different commits never
   touch each other's directories (see "Job trees").
 
+### Running commands
+
+`pyci.shell(*args)` runs a command line and raises `subprocess.CalledProcessError` (failing the job) if it
+fails. The arguments are joined with spaces and split on spaces again, so one string may hold the whole command:
+
+```python
+@pyci.job
+def lint(ctx):
+    pyci.shell("uv run ruff check .")
+    pyci.shell("uv run", "pytest", "-q")  # same as "uv run pytest -q"
+```
+
+Because it splits on spaces, an argument that itself contains a space cannot be passed (use `subprocess` for
+that). The command runs in the run's shared checkout; a job with its own git workspace passes
+`cwd=ctx.repo_path`. Under the runner, the working directory must lie inside the run's directory
+(`<builds_dir>/<runner>/<commit>/`, also in `$PYCI_RUN_DIR`), else `ValueError`. This confines where the command
+starts, not what it does: it is not a sandbox, and the command can still reach any path the runner's user can.
+
 ### Lifecycle hooks
 
 Handlers subscribe to a run's lifecycle with `@pyci.on(HookType.JOB_STARTED)` or

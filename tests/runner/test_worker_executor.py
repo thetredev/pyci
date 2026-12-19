@@ -357,3 +357,12 @@ def test_job_log_contains_the_preparation_steps(tmp_path: Path, demo_wheel: Path
     positions = [log.index(step) for step in steps]
     assert positions == sorted(positions), log
     assert str(source) not in log.split("cloning the repository", 1)[0]
+
+
+def test_worker_environment_names_the_run_directory(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+
+    environment = worker._venv_environment(run_dir / "venvs" / "run", run_dir)
+
+    assert environment["PYCI_RUN_DIR"] == str(run_dir.resolve())

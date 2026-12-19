@@ -24,6 +24,7 @@ from pyci.git_settings import ResolvedGitSettings
 from pyci.registry import WorkspacePreparer
 from pyci.runner.venv import ensure_venv, pyci_path_shim
 from pyci.runner.workspace import origin_url, prepare_workspace
+from pyci.shell import RUN_DIR_ENV
 
 PIPELINE_FILE = "ci.py"
 RUN_VENV = "run"
@@ -63,10 +64,13 @@ def _workspace_preparer(repo_path: Path, commit: str, run_dir: Path) -> Workspac
     return prepare
 
 
-def _venv_environment(venv_dir: Path) -> dict[str, str]:
-    """The environment for a process running in the venv: the runner's `pyci` on PYTHONPATH, no outer venv."""
+def _venv_environment(venv_dir: Path, run_dir: Path) -> dict[str, str]:
+    """The environment for a process running in the venv: the runner's `pyci` on PYTHONPATH, no outer venv.
+
+    `PYCI_RUN_DIR` names the run directory, which `pyci.shell` refuses to leave."""
     environment = dict(os.environ)
     environment.pop("VIRTUAL_ENV", None)
+    environment[RUN_DIR_ENV] = str(run_dir.resolve())
     shim = str(pyci_path_shim(venv_dir))
     environment["PYTHONPATH"] = os.pathsep.join(filter(None, [shim, environment.get("PYTHONPATH")]))
     return environment
@@ -78,7 +82,7 @@ def _run_tree_process(repo_path: Path, commit: str, run_dir: Path, tree: list[st
     venv_dir = run_dir / "venvs" / _tree_name(tree)
     try:
         python = ensure_venv(venv_dir, repo_path)
-        environment = _venv_environment(venv_dir)
+        environment = _venv_environment(venv_dir, run_dir)
         command = [
             str(python),
             "-m",
@@ -154,7 +158,7 @@ def bootstrap(repo_path: Path, commit: str, run_dir: Path) -> bool:
         python = ensure_venv(venv_dir, repo_path)
         command = [str(python), "-m", "pyci.runner.worker", "--supervised", str(repo_path), commit, str(run_dir)]
         logger.info("Starting the run in %s", venv_dir)
-        return subprocess.run(command, cwd=repo_path, env=_venv_environment(venv_dir)).returncode == 0
+        return subprocess.run(command, cwd=repo_path, env=_venv_environment(venv_dir, run_dir)).returncode == 0
     except Exception:
         logger.exception("Could not prepare the run environment")
         return False
