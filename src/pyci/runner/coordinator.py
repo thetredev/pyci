@@ -288,7 +288,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parts = self._parts()
-        if len(parts) == 3 and parts[0] == COORDINATOR_ROUTE_STATUS:
+        if parts == [COORDINATOR_ROUTE_RUNNERS]:
+            runners = [
+                {"runner": member.name, "url": member.url, "tags": sorted(member.tags), "repo": member.repo}
+                for member in self.members.active()
+            ]
+            self._json(HTTPStatus.OK, {"runners": runners})
+        elif len(parts) == 3 and parts[0] == COORDINATOR_ROUTE_STATUS:
             if self._names_ok(parts[1], parts[2]):
                 self._json(HTTPStatus.OK, self.state.status(parts[1], parts[2]))
         elif parts and parts[0] == COORDINATOR_ROUTE_ARTIFACTS:

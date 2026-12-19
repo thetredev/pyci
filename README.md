@@ -467,6 +467,63 @@ def y(ctx):
   memory**: it binds `127.0.0.1` unless told otherwise, so only expose it on a network you trust, and restart it
   only between runs.
 
+## End-to-End Tests
+
+Two images, both built from the repository root (`e2e/` holds the second one and the compose stack):
+
+| Image | Build | Contains |
+|---|---|---|
+| `pyci` | `docker build -t pyci .` (`Dockerfile`) | PyCI itself. The default command is the fleet coordinator on port 8080, with its artifacts in the volume `/data`. |
+| `pyci-runner` | `docker build -f e2e/Dockerfile -t pyci-runner .` | PyCI plus everything its jobs need: Python 3.15, `uv`, `git` and the `docker` client (for jobs that declare an image; mount the engine's socket for those). Runs as user `pyci`, its runs live in the volume `/var/lib/pyci/builds`. |
+
+The git version normally comes from tags; there is no `.git` in the images, so pass `--build-arg PYCI_VERSION=1.2.3`
+if you care.
+
+The runner image has no `config.toml`: its entrypoint writes one from environment variables (`e2e/render_config.py`),
+so the repository and the fleet are chosen when you start it, not when you build it:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `PYCI_REPO_URL` | the git repository to watch (credentials may be part of the URL) | **required** |
+| `PYCI_REPO_BRANCH` | its branch | `main` |
+| `PYCI_COORDINATOR_URL` | the coordinator, e.g. `http://pyci:8080`; with it the runner also listens for offers | none (a lone runner) |
+| `PYCI_CHECK_INTERVAL` / `PYCI_CONCURRENT` | seconds between polls / runs at once | `3` / `1` |
+| `PYCI_BUILDS_DIR` | where runs live | `/var/lib/pyci/builds` |
+| `PYCI_LISTEN` / `RUNNER_ADVERTISE` | the listener, and how the coordinator reaches it | `0.0.0.0:9000` / `http://<RUNNER_NAME>:<port>` |
+| `RUNNER_NAME` / `RUNNER_TAGS` | the runner's name / comma separated tags | the host name / none |
+| `RUNNER_EXECUTOR` / `RUNNER_VOLUMES` / `RUNNER_DOCKER_HOST` | `local`, `docker` or `podman` / volume specs / `DOCKER_HOST` | `local` / none / unset |
+
+`e2e/compose.yaml` is a small fleet: the coordinator (`pyci`), a git server (`repo`, serving the test pipeline) and
+three runners with different tags. All runners share `e2e/runner.env` (`env_file`), which names the repository, so
+pointing the fleet at your own repository is one edit there; the runners' own name and tags are set on the services.
+
+```sh
+docker compose -f e2e/compose.yaml up --build     # the whole stack
+docker compose -f e2e/compose.yaml up --build pyci runner-01 runner-02   # your repository, your runners
+```
+
+**Jobs with an image from inside a runner container.** The runner image has the `docker` client; mount the engine's
+socket into it (`/var/run/docker.sock`, or for rootless podman `$XDG_RUNTIME_DIR/podman/podman.sock`) and set
+`RUNNER_EXECUTOR=docker` (podman's socket speaks the same API). The engine then runs the job containers *on the host*
+and resolves the paths of `--volume` there, so three things have to be arranged, as `e2e/compose.yaml` does:
+the builds directory is mounted at the same path in the runner and on the host (`PYCI_BUILDS_DIR`); `PYCI_CONTAINER_PYCI_DIR`
+names a copy of the runner's `pyci` package on that shared directory (the entrypoint makes the copy), because the package
+inside the image does not exist on the host; and the runner needs the right to use the socket (root in its container,
+which is the socket's owner with rootless podman). `PYCI_CONTAINER_OPTIONS` adds arguments (one per line) to every
+`docker run`, e.g. `--security-opt` / `label=disable` on SELinux hosts. Both variables are read from the runner's
+environment; the E2E tests cover all of this.
+
+The coordinator also answers `GET /runners` with the runners that announced themselves (name, URL, tags).
+
+The tests in `tests/e2e` bring that stack up (`docker compose`, which works with docker and, through its socket,
+podman), push commits to the git server and check from the outside which runner ran which job and whether the files
+went through the coordinator. They build images, so the normal run leaves them out (they carry the `e2e` marker, which the default run deselects, see `conftest.py`):
+
+```sh
+uv run pytest --e2e-only      # only the E2E tests; PYCI_E2E_KEEP=1 leaves the stack running; starts podman.socket itself if it is not active (and stops it again)
+uv run pytest --e2e           # unit tests and E2E tests
+```
+
 ## Development
 
 ```sh

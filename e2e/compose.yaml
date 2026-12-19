@@ -1,0 +1,101 @@
+# The PyCI E2E stack: a coordinator, a git server and three runners that form a small fleet.
+#
+#   docker compose -f e2e/compose.yaml up --build
+#
+# The runners watch the repository in e2e/runner.env (by default the `repo` service). To use your own, edit that
+# file and start only what you need: `docker compose -f e2e/compose.yaml up pyci runner-01 runner-02 runner-03`.
+# The tests in tests/e2e drive this file; `uv run pytest --e2e-only` runs them.
+name: pyci-e2e
+
+# Jobs that declare an image run as `docker run` on the engine of the host: the engine's socket is mounted into the
+# runners, and the builds directory is mounted at the same path in the runner and on the host, because the engine
+# resolves the paths of `docker run --volume` on the host. PYCI_E2E_SOCKET is the host's socket (/var/run/docker.sock
+# for docker, $XDG_RUNTIME_DIR/podman/podman.sock for rootless podman) and PYCI_E2E_BUILDS the shared directory; the
+# E2E tests choose both. The runners are root in their container: that is how they may use the socket (with rootless
+# podman root is the user who owns it, with docker the socket belongs to root).
+x-runner-environment: &runner-environment
+  PYCI_BUILDS_DIR: ${PYCI_E2E_BUILDS:-/tmp/pyci-e2e-builds}
+  RUNNER_EXECUTOR: docker
+  RUNNER_VOLUMES: /builds
+  # SELinux hosts (Fedora, rootless podman) would not let the job containers read the shared directory.
+  PYCI_CONTAINER_OPTIONS: "--security-opt\nlabel=disable"
+
+x-runner: &runner
+  env_file: runner.env
+  user: root
+  depends_on:
+    pyci:
+      condition: service_healthy
+  restart: unless-stopped
+  stop_grace_period: 20s
+  volumes:
+    - ${PYCI_E2E_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+    - ${PYCI_E2E_BUILDS:-/tmp/pyci-e2e-builds}:${PYCI_E2E_BUILDS:-/tmp/pyci-e2e-builds}:z
+
+services:
+  # The fleet coordinator: decides which runner runs a job and stores artifacts. No authentication: keep it private.
+  pyci:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: pyci:e2e
+    ports:
+      - "127.0.0.1::8080"
+    volumes:
+      - coordinator-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/runners')"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # The git repository the runners watch in the E2E tests (see runner.env).
+  repo:
+    build:
+      context: ../tests/e2e/repo
+    image: pyci-e2e-repo:e2e
+    ports:
+      - "127.0.0.1::9418"
+
+  # Has the tag docker-01 only: can run `build` but not all of its job tree.
+  runner-01:
+    <<: *runner
+    # The one build of the runner image; the other runners use the image it makes.
+    build:
+      context: ..
+      dockerfile: e2e/Dockerfile
+    image: pyci-runner:e2e
+    environment:
+      <<: *runner-environment
+      RUNNER_NAME: runner-01
+      # The runner's `pyci` for the job containers: a copy on the shared directory, which the host's engine can mount.
+      PYCI_CONTAINER_PYCI_DIR: ${PYCI_E2E_BUILDS:-/tmp/pyci-e2e-builds}/.pyci-runner-01/pyci
+      RUNNER_TAGS: docker-01
+
+  # Has the tag docker-02 only: can run `test` but not all of its job tree.
+  runner-02:
+    <<: *runner
+    image: pyci-runner:e2e
+    environment:
+      <<: *runner-environment
+      RUNNER_NAME: runner-02
+      # The runner's `pyci` for the job containers: a copy on the shared directory, which the host's engine can mount.
+      PYCI_CONTAINER_PYCI_DIR: ${PYCI_E2E_BUILDS:-/tmp/pyci-e2e-builds}/.pyci-runner-02/pyci
+      RUNNER_TAGS: docker-02
+
+  # Has both tags, so it can run the whole job tree. It only looks for commits every hour and has room for two runs:
+  # it starts a run when the coordinator offers it a tree, which is what the E2E tests check.
+  runner-03:
+    <<: *runner
+    image: pyci-runner:e2e
+    environment:
+      <<: *runner-environment
+      RUNNER_NAME: runner-03
+      # The runner's `pyci` for the job containers: a copy on the shared directory, which the host's engine can mount.
+      PYCI_CONTAINER_PYCI_DIR: ${PYCI_E2E_BUILDS:-/tmp/pyci-e2e-builds}/.pyci-runner-03/pyci
+      RUNNER_TAGS: docker-01,docker-02
+      PYCI_CHECK_INTERVAL: "3600"
+      PYCI_CONCURRENT: "2"
+
+volumes:
+  coordinator-data:

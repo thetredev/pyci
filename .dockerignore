@@ -1,0 +1,10 @@
+# Only what the images need goes into the build context (see Dockerfile and e2e/Dockerfile).
+*
+!pyproject.toml
+!versioning.py
+!README.md
+!LICENSE
+!src
+!e2e/render_config.py
+!e2e/docker-entrypoint.sh
+**/__pycache__

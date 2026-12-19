@@ -596,3 +596,13 @@ def test_claims_over_http_carry_the_tree_tags_and_the_repository(coordinator: Co
     client.repo = REPO_KEY
     assert client.claim("x", ("a",), "x", ("a", "b"))
     assert asked == [(COMMIT, "x", ("a", "b"), REPO_KEY, "runner-01")]
+
+
+def test_the_active_runners_can_be_listed(coordinator: Coordinator) -> None:
+    status, body = raw(coordinator, "GET", "/runners")
+    assert (status, json.loads(body)) == (200, {"runners": []})
+    coordinator.members.announce("runner-02", "http://two:9000", frozenset({"b", "a"}), REPO_KEY)
+    status, body = raw(coordinator, "GET", "/runners")
+    assert json.loads(body)["runners"] == [
+        {"runner": "runner-02", "url": "http://two:9000", "tags": ["a", "b"], "repo": REPO_KEY}
+    ]

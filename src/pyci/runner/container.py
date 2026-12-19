@@ -91,10 +91,14 @@ def container_command(
     run_dir: Path,
     volumes: Sequence[str] = (),
     tree_dir: str | None = None,
+    pyci_dir: Path | None = None,
+    options: Sequence[str] = (),
 ) -> list[str]:
     """The `<program> run` command line of job `name`; `repo_path` is the checkout that ci.py is loaded from.
 
     `volumes` are ready `--volume` arguments; `tree_dir` is the job tree's directory inside them, if shared.
+    `pyci_dir` is the `pyci` package as the engine sees it (default: this process's own, which is only right when
+    the engine runs on the same file system) and `options` go right after `run --rm`.
     """
     run_dir = run_dir.resolve()
     job_repo = context.repo_path.resolve()
@@ -102,14 +106,14 @@ def container_command(
     for path in (repo_path.resolve(), job_repo):
         if not any(path.is_relative_to(mount) for mount in mounts):
             mounts.append(path)
-    command = [program, "run", "--rm"]
+    command = [program, "run", "--rm", *options]
     if program == EXECUTOR_PODMAN:
         command.append(CONTAINER_USERNS_PODMAN)
     else:
         command += ["--user", f"{os.getuid()}:{os.getgid()}"]
     for mount in mounts:
         command += ["--volume", f"{mount}:{mount}"]
-    command += ["--volume", f"{Path(pyci.__file__).resolve().parent}:{CONTAINER_PYCI_MOUNT}/pyci:ro"]
+    command += ["--volume", f"{pyci_dir or Path(pyci.__file__).resolve().parent}:{CONTAINER_PYCI_MOUNT}/pyci:ro"]
     for volume in volumes:
         command += ["--volume", volume]
     command += ["--workdir", str(job_repo)]
@@ -140,8 +144,18 @@ class ContainerJobs:
     """Runs the jobs of one runner's job tree that declare an image, each in its own container."""
 
     def __init__(
-        self, program: str, runner: str, repo_path: Path, commit: str, run_dir: Path, volumes: Iterable[str] = ()
+        self,
+        program: str,
+        runner: str,
+        repo_path: Path,
+        commit: str,
+        run_dir: Path,
+        volumes: Iterable[str] = (),
+        pyci_dir: Path | None = None,
+        options: Sequence[str] = (),
     ) -> None:
+        self._pyci_dir = pyci_dir
+        self._options = list(options)
         self._program = program
         self._runner = runner
         self._repo_path = repo_path
@@ -190,7 +204,17 @@ class ContainerJobs:
         context.logger.info("Job %s runs in a container of %s (%s)", name, image, self._program)
         mounts, tree_dir = self._mounts(tree, local, image)
         command = container_command(
-            self._program, image, name, context, self._repo_path, self._commit, self._run_dir, mounts, tree_dir
+            self._program,
+            image,
+            name,
+            context,
+            self._repo_path,
+            self._commit,
+            self._run_dir,
+            mounts,
+            tree_dir,
+            self._pyci_dir,
+            self._options,
         )
         try:
             returncode = subprocess.run(command).returncode

@@ -24,6 +24,8 @@ from pyci import Context, FileStore, Hook, HookType, Payload, default_registry
 from pyci.constants import (
     COMMAND_RUN_DIR_ENV,
     CONTAINER_EXECUTORS,
+    ENV_CONTAINER_OPTIONS,
+    ENV_CONTAINER_PYCI_DIR,
     ENV_EXECUTOR,
     ENV_PYTHONPATH,
     ENV_RUNNER_NAME,
@@ -151,7 +153,12 @@ def _container_jobs(repo_path: Path, commit: str, run_dir: Path) -> ContainerJob
     if program not in CONTAINER_EXECUTORS:
         return None
     volumes = [spec for spec in os.environ.get(ENV_VOLUMES, "").split(ENV_VOLUMES_SEPARATOR) if spec]
-    return ContainerJobs(program, os.environ.get(ENV_RUNNER_NAME, ""), repo_path, commit, run_dir, volumes)
+    options = [line for line in os.environ.get(ENV_CONTAINER_OPTIONS, "").split("\n") if line]
+    pyci_dir = os.environ.get(ENV_CONTAINER_PYCI_DIR)
+    runner = os.environ.get(ENV_RUNNER_NAME, "")
+    return ContainerJobs(
+        program, runner, repo_path, commit, run_dir, volumes, Path(pyci_dir) if pyci_dir else None, options
+    )
 
 
 def run_container_job(repo_path: Path, commit: str, name: str, job_repo: Path, files: Path) -> bool:

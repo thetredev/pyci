@@ -23,6 +23,8 @@ from pyci.constants import (
     CONTAINER_PYCI_MOUNT,
     CONTAINER_PYTHON,
     CONTAINER_USERNS_PODMAN,
+    ENV_CONTAINER_OPTIONS,
+    ENV_CONTAINER_PYCI_DIR,
     ENV_COORDINATOR,
     ENV_EXECUTOR,
     ENV_RUNNER_NAME,
@@ -553,3 +555,33 @@ def test_the_worker_cleans_up_volumes_after_a_tree(
     monkeypatch.setenv(ENV_VOLUMES, str(tmp_path / "v"))
     assert worker.run_tree(repo, "abc", tmp_path / "run", ["a"])
     assert [run["volume"][-1] for run in fake_program() if "volume" in run] == ["pyci-app-abc-a-0"]
+
+
+def test_the_pyci_mount_and_extra_options_can_be_given(tmp_path: Path) -> None:
+    context = context_for(tmp_path)
+    command = container_command(
+        EXECUTOR_DOCKER,
+        "alpine",
+        "x",
+        context,
+        context.repo_path,
+        "abc",
+        tmp_path / "run",
+        pyci_dir=Path("/shared/pyci"),
+        options=["--security-opt", "label=disable"],
+    )
+    assert command[:5] == [EXECUTOR_DOCKER, "run", "--rm", "--security-opt", "label=disable"]
+    volumes = [command[i + 1] for i, part in enumerate(command) if part == "--volume"]
+    assert f"/shared/pyci:{CONTAINER_PYCI_MOUNT}/pyci:ro" in volumes  # a path the engine's host has, not this process's
+
+
+def test_the_worker_reads_the_pyci_path_and_options_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ENV_EXECUTOR, EXECUTOR_DOCKER)
+    monkeypatch.setenv(ENV_CONTAINER_PYCI_DIR, "/shared/pyci")
+    monkeypatch.setenv(ENV_CONTAINER_OPTIONS, "--security-opt\nlabel=disable\n")
+    jobs = worker._container_jobs(tmp_path, "abc", tmp_path)
+    assert jobs is not None
+    assert jobs._pyci_dir == Path("/shared/pyci")
+    assert jobs._options == ["--security-opt", "label=disable"]

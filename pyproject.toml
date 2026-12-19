@@ -42,6 +42,8 @@ include = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The E2E tests (tests/e2e) build images and need a container engine: `--e2e` adds them, `--e2e-only` runs only them
+# (options and marker: conftest.py).
 addopts = "--cov --cov-report=term-missing --cov-report=html:coverage/html --junitxml=coverage/junit.xml --cov-report=xml:coverage/cobertura.xml"
 
 [tool.coverage.run]
