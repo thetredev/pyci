@@ -89,10 +89,15 @@ def d(ctx): ...  # tree 3
 ```
 
 - The venv is made with `uv` (so `uv` must be on the runner's `PATH`): `uv sync` when the repository has a
-  `pyproject.toml` (its dependencies end up in the venv), a bare `uv venv` otherwise. PyCI itself is not
+  `pyproject.toml` (its dependencies end up in the venv), a bare `uv venv` otherwise. A `requirements.txt` next
+  to `ci.py` is installed into the venv as well (`uv pip install -r`, after the sync, if there is one); a failing
+  install fails the tree. PyCI itself is not
   installed: the runner's own `pyci` is put on `PYTHONPATH`, so pipeline and runner always use the same version.
-- `ci.py` is imported twice: by the runner's Python to discover the jobs and trees, and again inside each
-  tree's venv. Imports that only exist in the project's dependencies therefore belong inside the jobs.
+- `job.log` records the whole run from the start: clone, fetch, checkout, each venv's creation, `uv sync`
+  and `requirements.txt` installs (with `uv`'s own output), then the jobs.
+- `ci.py` is imported in a venv with the project's dependencies both for discovery (the run venv,
+  `venvs/run`) and inside each tree's venv, so it may import its dependencies (from `pyproject.toml` or
+  `requirements.txt`) at module level. Every venv installs them again, which `uv`'s cache keeps cheap.
 - `ctx.data` is shared within a tree only. A failing tree stops its own remaining jobs, the other trees keep
   running, and the run fails (`job_finished` with `status` `failed`).
 - `job_started` and `job_finished` handlers run in the runner's process, not in a tree.

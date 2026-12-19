@@ -1,10 +1,12 @@
 """Worker process: loads the user's ci.py, fires the job lifecycle events and runs the job trees.
 
-`python -m pyci.runner.worker <repo_path> <commit> [<run_dir>]` is the run itself: it imports ci.py to
-discover the jobs (so ci.py must be importable by the runner's Python), fires `job_started`, starts one
-subprocess per job tree and fires `job_finished`. Each tree runs in its own venv under `<run_dir>/venvs`
-as `python -m pyci.runner.worker --jobs a,b <repo_path> <commit> <run_dir>`, re-importing ci.py there
-(with the project's dependencies and the runner's own `pyci`).
+`python -m pyci.runner.worker <repo_path> <commit> [<run_dir>]` is the run itself. It first makes the
+project's "run" venv (`<run_dir>/venvs/run`, with the project's dependencies) and re-executes itself there
+as `--supervised`, so that ci.py can import the project's dependencies at module level. The supervisor
+imports ci.py to discover the jobs, fires `job_started`, starts one subprocess per job tree and fires
+`job_finished`. Each tree runs in its own venv under `<run_dir>/venvs` as
+`python -m pyci.runner.worker --jobs a,b <repo_path> <commit> <run_dir>`, re-importing ci.py there. All of
+them get the runner's own `pyci` through PYTHONPATH.
 """
 
 import argparse
@@ -24,6 +26,7 @@ from pyci.runner.venv import ensure_venv, pyci_path_shim
 from pyci.runner.workspace import origin_url, prepare_workspace
 
 PIPELINE_FILE = "ci.py"
+RUN_VENV = "run"
 
 
 def load_pipeline(repo_path: Path) -> None:
@@ -60,16 +63,22 @@ def _workspace_preparer(repo_path: Path, commit: str, run_dir: Path) -> Workspac
     return prepare
 
 
+def _venv_environment(venv_dir: Path) -> dict[str, str]:
+    """The environment for a process running in the venv: the runner's `pyci` on PYTHONPATH, no outer venv."""
+    environment = dict(os.environ)
+    environment.pop("VIRTUAL_ENV", None)
+    shim = str(pyci_path_shim(venv_dir))
+    environment["PYTHONPATH"] = os.pathsep.join(filter(None, [shim, environment.get("PYTHONPATH")]))
+    return environment
+
+
 def _run_tree_process(repo_path: Path, commit: str, run_dir: Path, tree: list[str]) -> bool:
     """Run one job tree in its own venv and process; the venv lives under `run_dir`."""
     logger = logging.getLogger("pyci")
     venv_dir = run_dir / "venvs" / _tree_name(tree)
     try:
         python = ensure_venv(venv_dir, repo_path)
-        environment = dict(os.environ)
-        environment.pop("VIRTUAL_ENV", None)
-        shim = str(pyci_path_shim(venv_dir))
-        environment["PYTHONPATH"] = os.pathsep.join(filter(None, [shim, environment.get("PYTHONPATH")]))
+        environment = _venv_environment(venv_dir)
         command = [
             str(python),
             "-m",
@@ -136,6 +145,21 @@ def run_job(repo_path: Path, commit: str, run_dir: Path | None = None) -> bool:
     return success
 
 
+def bootstrap(repo_path: Path, commit: str, run_dir: Path) -> bool:
+    """Run the supervisor in the project's "run" venv, so ci.py can import the project's dependencies."""
+    venv_dir = run_dir / "venvs" / RUN_VENV
+    logger = logging.getLogger("pyci")
+    logger.info("Preparing the run environment for commit %s", commit)
+    try:
+        python = ensure_venv(venv_dir, repo_path)
+        command = [str(python), "-m", "pyci.runner.worker", "--supervised", str(repo_path), commit, str(run_dir)]
+        logger.info("Starting the run in %s", venv_dir)
+        return subprocess.run(command, cwd=repo_path, env=_venv_environment(venv_dir)).returncode == 0
+    except Exception:
+        logger.exception("Could not prepare the run environment")
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     parser = argparse.ArgumentParser(prog="pyci.runner.worker")
@@ -143,13 +167,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("commit")
     parser.add_argument("run_dir", nargs="?")
     parser.add_argument("--jobs", help="comma-separated job tree to run in this process (set by the worker itself)")
+    parser.add_argument("--supervised", action="store_true", help="already inside the run venv (set by the worker)")
     args = parser.parse_args(argv)
     sys.path.insert(0, args.repo_path)
     repo_path = Path(args.repo_path)
     run_dir = Path(args.run_dir) if args.run_dir else repo_path.parent
     if args.jobs:
         return 0 if run_tree(repo_path, args.commit, run_dir, args.jobs.split(",")) else 1
-    return 0 if run_job(repo_path, args.commit, run_dir) else 1
+    if args.supervised:
+        return 0 if run_job(repo_path, args.commit, run_dir) else 1
+    return 0 if bootstrap(repo_path, args.commit, run_dir) else 1
 
 
 if __name__ == "__main__":

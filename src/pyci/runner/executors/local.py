@@ -29,14 +29,23 @@ class LocalExecutor:
         return JobResult(success, log_path)
 
     @staticmethod
-    def _run(args: list[str | Path], log, cwd: Path | None = None) -> bool:
+    def _note(log, message: str) -> None:
+        """Write a line in the worker's log format; flushed so it precedes the output of the next subprocess."""
+        log.write(f"INFO {message}\n")
+        log.flush()
+
+    def _run(self, description: str, args: list[str | Path], log, cwd: Path | None = None) -> bool:
+        """Run a command with its output in the log. Only the description is logged: URLs may carry credentials."""
+        self._note(log, description)
         return subprocess.run(args, cwd=cwd, stdout=log, stderr=subprocess.STDOUT).returncode == 0
 
     def _checkout(self, job: Job, repo_path: Path, log) -> bool:
-        if not repo_path.exists() and not self._run(["git", "clone", job.runner.url, repo_path], log):
+        if not repo_path.exists() and not self._run(
+            f"Runner {job.runner.name}: cloning the repository", ["git", "clone", job.runner.url, repo_path], log
+        ):
             return False
-        return self._run(["git", "fetch", "origin"], log, repo_path) and self._run(
-            ["git", "checkout", "--force", job.commit], log, repo_path
+        return self._run("Fetching from origin", ["git", "fetch", "origin"], log, repo_path) and self._run(
+            f"Checking out commit {job.commit}", ["git", "checkout", "--force", job.commit], log, repo_path
         )
 
     def _run_pipeline(self, job: Job, repo_path: Path, log) -> bool:
@@ -44,4 +53,4 @@ class LocalExecutor:
             repo_path.parent
         )  # builds_dir/<runner>/<commit>: workspaces/ and venvs/ live here, keyed by the commit
         command = [sys.executable, "-m", "pyci.runner.worker", repo_path, job.commit, run_dir]
-        return self._run(command, log, repo_path)
+        return self._run("Starting the pipeline worker", command, log, repo_path)

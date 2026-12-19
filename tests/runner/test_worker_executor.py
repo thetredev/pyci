@@ -293,3 +293,67 @@ def test_rerunning_a_commit_starts_with_empty_stores(tmp_path: Path) -> None:
     (stale / "abc.txt").write_text("stale from an earlier run")
     assert worker.run_job(repo, "abc", tmp_path)
     assert (repo / "y.txt").read_text() == "test"  # not "stale from an earlier run" + "test"
+
+
+DEPENDENT = """
+import pyci
+import pyci_demo_dependency
+
+@pyci.job()
+def test(ctx):
+    (ctx.repo_path / "value.txt").write_text(str(pyci_demo_dependency.VALUE))
+"""
+
+
+def test_ci_py_can_import_requirements_txt_packages_at_module_level(tmp_path: Path, demo_wheel: Path) -> None:
+    repo = tmp_path / "repo"
+    make_repo(repo, DEPENDENT)
+    (repo / "requirements.txt").write_text(f"{demo_wheel}\n")
+    assert worker.main([str(repo), "abc", str(tmp_path / "run")]) == 0
+    assert (repo / "value.txt").read_text() == "42"
+    assert (tmp_path / "run" / "venvs" / "run").is_dir()
+
+
+def test_bootstrap_failure_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(venv_dir: Path, repo_path: Path) -> Path:
+        raise subprocess.CalledProcessError(1, "uv")
+
+    monkeypatch.setattr(worker, "ensure_venv", broken)
+    assert not worker.bootstrap(tmp_path, "abc", tmp_path)
+
+
+def test_supervised_flag_runs_in_this_process(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    make_repo(repo, PASSING)
+    assert worker.main(["--supervised", str(repo), "abc", str(tmp_path / "run")]) == 0
+    assert not (tmp_path / "run" / "venvs" / "run").exists()
+
+
+def test_job_log_contains_the_preparation_steps(tmp_path: Path, demo_wheel: Path) -> None:
+    source = tmp_path / "source"
+    commit = make_repo(source, DEPENDENT)
+    (source / "requirements.txt").write_text(f"{demo_wheel}\n")
+    subprocess.run(["git", "add", "-A"], cwd=source, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "requirements"], cwd=source, check=True
+    )
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=source, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    job = Job(RunnerConfig(name="r", url=str(source), branch="main"), commit)
+    result = LocalExecutor(tmp_path / "builds").run(job)
+    log = result.log_path.read_text()
+    assert result.success, log
+    steps = [
+        "cloning the repository",
+        "Fetching from origin",
+        f"Checking out commit {commit}",
+        "Starting the pipeline worker",
+        "Preparing the run environment",
+        "installing packages from requirements.txt",
+        "Starting the run",
+        "Tree test: running",
+    ]
+    positions = [log.index(step) for step in steps]
+    assert positions == sorted(positions), log
+    assert str(source) not in log.split("cloning the repository", 1)[0]
