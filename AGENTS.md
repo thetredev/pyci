@@ -4,12 +4,12 @@ Guidance for AI coding agents working in this repository. Keep this file up to d
 
 ## Project overview
 
-`pyci` is a CI/CD system powered by native Python: a runner that watches git repositories and runs jobs, and a small framework (`pyci`) that the user's pipeline is written against. A repository's pipeline is a `ci.py` at its root that subscribes to lifecycle events with `@pyci.on(EventType.X)`. The runner and the user's pipeline are both applications built on the same `pyci` framework.
+`pyci` is a CI/CD system powered by native Python: a runner that watches git repositories and runs jobs, and a small framework (`pyci`) that the user's pipeline is written against. A repository's pipeline is a `ci.py` at its root that declares jobs with `@pyci.job` with `@pyci.job.needs(...)` / `@pyci.needs(...)` and may subscribe to lifecycle events with `@pyci.on(EventType.X)`. The runner and the user's pipeline are both applications built on the same `pyci` framework.
 
 - **`pyci-runner register --name N --url URL [--branch main] [--executor local]`** adds a `[[runners]]` entry to `config.toml`.
 - **`pyci-runner run`** polls every registered branch and starts a job for each new commit.
-- Events fire in order: `job_started`, `build`, `test`, `publish`, then `job_finished` (always fires, payload `status` = `success` | `failed`). The first failing handler stops the job.
-- This repository's own `ci.py` is PyCI's pipeline (lint on `build`, pytest on `test`), written as user code.
+- A run fires `job_started`, then the jobs in dependency order, then `job_finished` (always fires, payload `status` = `success` | `failed`). Independent jobs run in parallel threads; after the first failing job no new job starts, running ones finish, and the run fails. There are no fixed stages (build/test/publish); ordering comes only from `needs`.
+- This repository's own `ci.py` is PyCI's pipeline (a `lint` job and a `test` job that needs it), written as user code.
 
 ## Mandatory rules
 
@@ -45,7 +45,7 @@ src/pyci/
   __init__.py     public API: Context, Event, EventType, Handler, Registry, default_registry, on
   events.py       EventType (StrEnum of lifecycle events), Event (frozen dataclass: type, payload)
   context.py      Context handed to every handler: repo_path, commit, variables, logger
-  registry.py     Registry: `on` decorator, handlers_for, dispatch (registration order); module-level default_registry / on
+  registry.py     Registry: `on` (lifecycle hooks), `job` / `job()` / `job.needs(...)` (JobDecorator) and `needs(...)` (stashes needs on the function, also updates an already registered job) + jobs_in_order (validation, sequential order; DependencyError on unknown/cycle) / run_jobs (thread pool, a job starts when its `needs` are done, logs `Job X started/finished`), dispatch; module-level default_registry / on / job / needs
   runner/
     cli.py        `pyci-runner` entry point (register, run); wires config -> Poller -> executor
     config.py     config.toml (GitLab Runner layout): Config, RunnerConfig, load_config, register_runner
@@ -54,19 +54,19 @@ src/pyci/
     executors/
       base.py     Executor Protocol, JobResult(success, log_path)
       local.py    LocalExecutor: clone/fetch/checkout into builds_dir/<runner>/<commit>/repo, run the worker, log to job.log
-    worker.py     `python -m pyci.runner.worker <repo_path> <commit>`: imports ci.py, dispatches the stages
+    worker.py     `python -m pyci.runner.worker <repo_path> <commit>`: imports ci.py, fires `job_started`, runs the jobs
 ci.py             this project's own pipeline (user code on top of the framework)
 versioning.py     hatchling metadata hook: version from git tags via setuptools-scm
 tests/            mirrors src/ (tests/runner/ for the runner)
 ```
 
-Data flow: `Poller.poll_once` -> `Job(runner, commit)` -> `LocalExecutor.run` (clone, `git checkout --force <commit>`) -> subprocess `pyci.runner.worker` with `cwd=repo_path` -> `load_pipeline` imports `ci.py` (its `@on` handlers register on `default_registry`) -> `run_job` dispatches `job_started`, `build`, `test`, `publish`, and always `job_finished`.
+Data flow: `Poller.poll_once` -> `Job(runner, commit)` -> `LocalExecutor.run` (clone, `git checkout --force <commit>`) -> subprocess `pyci.runner.worker` with `cwd=repo_path` -> `load_pipeline` imports `ci.py` (its `@job`/`@on` registrations land on `default_registry`) -> `run_job` dispatches `job_started`, runs the jobs, and always dispatches `job_finished`.
 
 ## Invariants: do not break these
 
 - **Paths handed to the worker are absolute.** The worker runs with `cwd=repo_path`, so a relative `repo_path` (`builds_dir` is relative by default) would be resolved twice and `ci.py` would not be found. `LocalExecutor.run` resolves it.
-- **`job_finished` always fires**, with `status` in its payload, even when loading `ci.py` or an earlier stage failed. The first failing handler stops the remaining stages.
-- **Handlers run in registration order**, and `Registry.dispatch` returns how many ran.
+- **`job_finished` always fires**, with `status` in its payload, even when loading `ci.py` or an earlier job failed. After the first failing job no further job starts.
+- **A job never starts before all its `needs` finished**, and no job starts after a failure (jobs run in parallel threads, so they must be thread-safe); hook handlers run in registration order, and `Registry.dispatch` returns how many ran.
 - **The runner and the user's pipeline share one installation of `pyci`** (the worker runs in the runner's venv via `sys.executable`), so `default_registry` is the same object for both.
 - **A failing poll or job never kills the runner**: `Poller` logs and continues; one runner's failure does not affect the others.
 - **`pyci` (framework) must not import from `pyci.runner`.** User pipelines depend on the framework only.

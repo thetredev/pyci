@@ -12,7 +12,6 @@ from pathlib import Path
 from pyci import Context, Event, EventType, default_registry
 
 PIPELINE_FILE = "ci.py"
-STAGES = (EventType.JOB_STARTED, EventType.BUILD, EventType.TEST, EventType.PUBLISH)
 
 
 def load_pipeline(repo_path: Path) -> None:
@@ -28,14 +27,13 @@ def load_pipeline(repo_path: Path) -> None:
 
 
 def run_job(repo_path: Path, commit: str) -> bool:
-    """Run all stages in order, stopping at the first failure. job_finished always fires."""
+    """Fire job_started, run the jobs in dependency order, stopping at the first failure. job_finished always fires."""
     context = Context(repo_path=repo_path, commit=commit)
     success = True
     try:
         load_pipeline(repo_path)
-        for stage in STAGES:
-            context.logger.info("Stage %s", stage)
-            default_registry.dispatch(context, Event(stage))
+        default_registry.dispatch(context, Event(EventType.JOB_STARTED))
+        default_registry.run_jobs(context)
     except Exception:
         context.logger.exception("Job failed")
         success = False

@@ -19,9 +19,7 @@ class LocalExecutor:
         log_path = job_dir / "job.log"
 
         with log_path.open("w") as log:
-            success = self._checkout(job, repo_path, log) and self._run_pipeline(
-                job, repo_path, log
-            )
+            success = self._checkout(job, repo_path, log) and self._run_pipeline(job, repo_path, log)
         return JobResult(success, log_path)
 
     @staticmethod
@@ -29,9 +27,7 @@ class LocalExecutor:
         return subprocess.run(args, cwd=cwd, stdout=log, stderr=subprocess.STDOUT).returncode == 0
 
     def _checkout(self, job: Job, repo_path: Path, log) -> bool:
-        if not repo_path.exists() and not self._run(
-            ["git", "clone", job.runner.url, repo_path], log
-        ):
+        if not repo_path.exists() and not self._run(["git", "clone", job.runner.url, repo_path], log):
             return False
         return self._run(["git", "fetch", "origin"], log, repo_path) and self._run(
             ["git", "checkout", "--force", job.commit], log, repo_path

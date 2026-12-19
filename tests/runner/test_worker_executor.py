@@ -13,8 +13,8 @@ PASSING = """
 import pyci
 from pyci import EventType
 
-@pyci.on(EventType.TEST)
-def test(ctx, event):
+@pyci.job()
+def test(ctx):
     (ctx.repo_path / "marker.txt").write_text(ctx.commit)
 
 @pyci.on(EventType.JOB_FINISHED)
@@ -22,16 +22,16 @@ def done(ctx, event):
     (ctx.repo_path / "status.txt").write_text(event.payload["status"])
 """
 
-FAILING = PASSING.replace(
-    '(ctx.repo_path / "marker.txt").write_text(ctx.commit)', "raise RuntimeError"
-)
+FAILING = PASSING.replace('(ctx.repo_path / "marker.txt").write_text(ctx.commit)', "raise RuntimeError")
 
 
 @pytest.fixture(autouse=True)
 def clean_registry():
     default_registry._handlers.clear()
+    default_registry._jobs.clear()
     yield
     default_registry._handlers.clear()
+    default_registry._jobs.clear()
 
 
 def make_repo(path: Path, ci_source: str | None) -> str:

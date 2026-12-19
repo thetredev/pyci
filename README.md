@@ -5,19 +5,42 @@ applications built on the same `pyci` framework.
 
 ## User pipeline
 
-Put a `ci.py` at the repository root and subscribe to lifecycle events:
+Put a `ci.py` at the repository root and declare jobs. A job is a function taking the `Context`;
+`needs` lists the jobs that must run first, by function or by name (names allow forward references).
+Use `@pyci.job.needs(...)`, or stack `@pyci.job` over `@pyci.needs(...)`:
 
 ```python
 import pyci
-from pyci import EventType
 
 
-@pyci.on(EventType.TEST)
-def test(ctx, event): ...
+@pyci.job
+def lint(ctx): ...
+
+
+@pyci.job.needs(lint)
+def test(ctx): ...
+
+
+@pyci.job
+@pyci.needs(lint, test)
+def report(ctx): ...
+
+
+@pyci.job.needs("test")
+def publish(ctx): ...
 ```
 
-Events fire in order: `job_started`, `build`, `test`, `publish`, then `job_finished`
-(always, with `status` in its payload). The first failing handler stops the job.
+`@pyci.job` and `@pyci.job()` are equivalent. Jobs run in parallel threads: a job starts as soon as
+all its `needs` have finished, so independent jobs run concurrently (at most `min(32, CPUs + 4)` at a
+time). Jobs must therefore be thread-safe, and their output interleaves in `job.log`. Each job logs
+`Job <name> started` and `Job <name> finished: success|failed after <seconds>s`.
+
+After the first failure no new job starts, running jobs finish, and the run fails. An unknown
+dependency, a cycle or a duplicate job name fails the run (`pyci.DependencyError` / `ValueError`).
+
+Lifecycle hooks subscribe with `@pyci.on(EventType.JOB_STARTED)` / `@pyci.on(EventType.JOB_FINISHED)`
+(`(ctx, event)` handlers). `job_started` fires before the jobs; `job_finished` always fires, with
+`status` (`success` | `failed`) in its payload.
 
 ## Runner
 

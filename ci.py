@@ -10,15 +10,15 @@ def uv_run(ctx: Context, *args: str) -> None:
     subprocess.run(["uv", "run", *args], cwd=ctx.repo_path, check=True)
 
 
-@pyci.on(EventType.BUILD)
-def lint(ctx: Context, event: Event) -> None:
+@pyci.job
+def lint(ctx: Context) -> None:
     uv_run(ctx, "ruff", "check", ".")
     uv_run(ctx, "ruff", "format", "--check", ".")
     uv_run(ctx, "ty", "check")
 
 
-@pyci.on(EventType.TEST)
-def test(ctx: Context, event: Event) -> None:
+@pyci.job.needs(lint)
+def test(ctx: Context) -> None:
     uv_run(ctx, "pytest", "-q")
 
 

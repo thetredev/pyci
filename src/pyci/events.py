@@ -8,9 +8,6 @@ class EventType(StrEnum):
     """Lifecycle events the runner fires while executing a job."""
 
     JOB_STARTED = "job_started"
-    BUILD = "build"
-    TEST = "test"
-    PUBLISH = "publish"
     JOB_FINISHED = "job_finished"
 
 
