@@ -191,13 +191,13 @@ the run still fails because a tree failed.
 ```python
 @pyci.job
 def x(ctx):
-    with ctx.files.open("abc.txt") as f:
+    with ctx.files.open("abc.txt", "w") as f:
         f.write("test")
 
 
 @pyci.job.needs(x)
 def y(ctx):
-    with ctx.files.open("abc.txt") as f:
+    with ctx.files.open("abc.txt", "r") as f:
         ctx.logger.info(f.read())  # "test"
 ```
 
