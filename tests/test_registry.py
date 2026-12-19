@@ -288,3 +288,20 @@ def test_needs_above_job_and_repeated_needs_add_up(context: Context) -> None:
     registry.run_jobs(context)
     assert calls[-1] == "c"
     assert a in (fn for _, fn in registry.jobs_in_order())
+
+
+def test_data_is_handed_from_job_to_dependent_job(context: Context) -> None:
+    registry = Registry()
+    seen: list[object] = []
+    assert context.data is None
+
+    @registry.job
+    def generate(ctx: Context) -> None:
+        ctx.data = {"bytes": 0x1246561}
+
+    @registry.job.needs(generate)
+    def consume(ctx: Context) -> None:
+        seen.append(ctx.data)
+
+    registry.run_jobs(context)
+    assert seen == [{"bytes": 0x1246561}]

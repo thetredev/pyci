@@ -44,7 +44,7 @@ Runtime dependencies: none (standard library only; keep it that way unless there
 src/pyci/
   __init__.py     public API: Context, Event, EventType, Handler, Registry, default_registry, on
   events.py       EventType (StrEnum of lifecycle events), Event (frozen dataclass: type, payload)
-  context.py      Context handed to every handler: repo_path, commit, variables, logger
+  context.py      Context handed to every handler/job: repo_path, commit, variables, logger, data (free-form, shared by all jobs of a run; unsynchronised)
   registry.py     Registry: `on` (lifecycle hooks), `job` / `job()` / `job.needs(...)` (JobDecorator) and `needs(...)` (stashes needs on the function, also updates an already registered job) + jobs_in_order (validation, sequential order; DependencyError on unknown/cycle) / run_jobs (thread pool, a job starts when its `needs` are done, logs `Job X started/finished`), dispatch; module-level default_registry / on / job / needs
   runner/
     cli.py        `pyci-runner` entry point (register, run); wires config -> Poller -> executor

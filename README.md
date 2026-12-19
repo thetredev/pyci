@@ -38,6 +38,10 @@ time). Jobs must therefore be thread-safe, and their output interleaves in `job.
 After the first failure no new job starts, running jobs finish, and the run fails. An unknown
 dependency, a cycle or a duplicate job name fails the run (`pyci.DependencyError` / `ValueError`).
 
+`ctx.data` (default `None`, any type) hands data from a job to the jobs that need it: one job assigns
+it, later jobs read, change or remove it. It is one shared object, so only touch it in jobs ordered
+by `needs`; independent jobs running in parallel must not race on it.
+
 Lifecycle hooks subscribe with `@pyci.on(EventType.JOB_STARTED)` / `@pyci.on(EventType.JOB_FINISHED)`
 (`(ctx, event)` handlers). `job_started` fires before the jobs; `job_finished` always fires, with
 `status` (`success` | `failed`) in its payload.
