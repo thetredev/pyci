@@ -35,7 +35,30 @@ all its `needs` have finished, so independent jobs run concurrently (at most `mi
 time). Jobs must therefore be thread-safe, and their output interleaves in `job.log`. Each job logs
 `Job <name> started` and `Job <name> finished: success|failed after <seconds>s`.
 
-After the first failure no new job starts, running jobs finish, and the run fails. An unknown
+### Reacting to failures
+
+`pyci.failed(job)` makes a job run only if `job` failed; `pyci.succeeded(job)` runs it only if `job` succeeded.
+They mix freely with plain needs:
+
+```python
+@pyci.job
+def deploy(ctx): ...
+
+
+@pyci.job.needs(pyci.failed(deploy))
+def rollback(ctx): ...  # runs only if deploy failed
+```
+
+`rollback` is skipped when `deploy` succeeds (or is itself skipped). `failed(deploy)` declares that `deploy` failing
+is expected and handled, so it does not fail the run, and neither does a failure inside `rollback`. Such a job may
+start even after a failure elsewhere; ordinary jobs still do not.
+
+`pyci.succeeded(job)` is the mirror image: the needing job runs only when `job` succeeded, and `job` failing
+does *not* fail the run either. A plain `@pyci.job.needs(job)` also needs `job` to succeed, but `job` failing
+fails the run, and it always wins: if a job is needed plainly anywhere, its failure fails the run, whatever else
+declares `failed(job)` or `succeeded(job)`. A listening job's own failure counts as usual.
+
+After the first failure no new job starts (except handlers as above), running jobs finish, and the run fails. An unknown
 dependency, a cycle or a duplicate job name fails the run (`pyci.DependencyError` / `ValueError`).
 
 `ctx.data` (default `None`, any type) hands data from a job to the jobs that need it: one job assigns

@@ -42,9 +42,10 @@ Runtime dependencies: none (standard library only; keep it that way unless there
 
 ```
 src/pyci/
-  __init__.py     public API: Context, Event, EventType, GitStrategy, SubmoduleStrategy, Handler, Registry, DependencyError, default_registry, on, job, needs, git
+  __init__.py     public API: Context, Event, EventType, GitStrategy, SubmoduleStrategy, Handler, Registry, DependencyError, default_registry, on, job, needs, git, failed, succeeded
   git_settings.py GitStrategy/SubmoduleStrategy (StrEnums), GitSettings (as declared) / ResolvedGitSettings, GitConfig (`pyci.git`) + SubmoduleConfig; validation of depth/constants
   files.py        FileStore: `ctx.files.open` (default mode a+ with seek(0)) / `path`; names must stay inside the root
+  dependency.py   `failed(x)` / `succeeded(x)` -> Dependency(job, NeedState): conditional `needs` entries (a plain need is not a Dependency)
   events.py       EventType (StrEnum of lifecycle events), Event (frozen dataclass: type, payload)
   context.py      Context handed to every handler/job: repo_path, commit, variables, logger, data (free-form, shared by all jobs of a run; unsynchronised)
   registry.py     Registry: `on` (lifecycle hooks), `job` / `job()` / `job.needs(...)` (JobDecorator) and `needs(...)` (stashes needs on the function, also updates an already registered job) + jobs_in_order (validation, sequential order; DependencyError on unknown/cycle) / run_jobs (thread pool, optional `prepare` for git workspaces, a job starts when its `needs` are done, logs `Job X started/finished`), dispatch; module-level default_registry / on / job / needs
@@ -71,6 +72,7 @@ Data flow: `Poller.poll_once` -> `Job(runner, commit)` -> `LocalExecutor.run` (c
 
 - **Paths handed to the worker are absolute.** The worker runs with `cwd=repo_path`, so a relative `repo_path` (`builds_dir` is relative by default) would be resolved twice and `ci.py` would not be found. `LocalExecutor.run` resolves it.
 - **`job_finished` always fires**, with `status` in its payload, even when loading `ci.py` or an earlier job failed. After the first failing job no further job starts.
+- **Conditional needs**: a job with a `failed(x)` need (a handler) runs only if `x` failed, is skipped if `x` succeeded or was skipped, may start after a failure elsewhere, and its own failure does not fail the run (a failure of any other job does). A job explicitly needed via `failed(x)` or `succeeded(x)` is tolerated the same way (`Registry._tolerated_failures`); a plain `needs(x)` anywhere on `x` overrides that, so `x` failing fails the run. Resolution is `Registry._settle`; `needs` of all kinds still form trees and cycles.
 - **A job never starts before all its `needs` finished**, and no job starts after a failure (jobs run in parallel threads, so they must be thread-safe); hook handlers run in registration order, and `Registry.dispatch` returns how many ran.
 - **The runner and the user's pipeline share one installation of `pyci`** (the worker runs in the runner's venv via `sys.executable`), so `default_registry` is the same object for both.
 - **A failing poll or job never kills the runner**: `Poller` logs and continues; one runner's failure does not affect the others.

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, overload
 
 from pyci.context import Context
+from pyci.dependency import Dependency, JobFunction, NeedState
 from pyci.events import Event, EventType
 from pyci.git_settings import (
     GitConfig,
@@ -21,8 +22,7 @@ from pyci.git_settings import (
 )
 
 type Handler = Callable[[Context, Event], None]
-type JobFunction = Callable[[Context], None]
-type Need = JobFunction | str
+type Need = JobFunction | str | Dependency
 type WorkspacePreparer = Callable[[str, ResolvedGitSettings, Context], Path]
 
 
@@ -161,18 +161,45 @@ class Registry:
         merged = self._job_git.get(name, GitSettings()).merged_over(self._git_defaults.value)
         return merged.resolve() if merged.is_set else None
 
-    def _resolve_needs(self) -> dict[str, list[str]]:
-        """Map every job to the names of the jobs it needs; raise DependencyError on unknown ones."""
-        needs: dict[str, list[str]] = {}
+    def _resolve_dependencies(self) -> dict[str, list[tuple[str, NeedState]]]:
+        """Map every job to (needed job name, required state); raise DependencyError on unknown jobs."""
+        resolved: dict[str, list[tuple[str, NeedState]]] = {}
         for name, (_, declared) in self._jobs.items():
-            resolved: list[str] = []
+            dependencies: list[tuple[str, NeedState]] = []
             for need in declared:
-                target = need if isinstance(need, str) else _name(need)
-                if target not in self._jobs or (not isinstance(need, str) and self._jobs[target][0] is not need):
+                state = need.state if isinstance(need, Dependency) else NeedState.SUCCESS
+                reference = need.job if isinstance(need, Dependency) else need
+                target = reference if isinstance(reference, str) else _name(reference)
+                if target not in self._jobs or (
+                    not isinstance(reference, str) and self._jobs[target][0] is not reference
+                ):
                     raise DependencyError(f"job {name!r} needs {target!r}, which is not a registered job")
-                resolved.append(target)
-            needs[name] = resolved
-        return needs
+                dependencies.append((target, state))
+            resolved[name] = dependencies
+        return resolved
+
+    def _tolerated_failures(self, dependencies: dict[str, list[tuple[str, NeedState]]]) -> set[str]:
+        """Jobs whose failure is handled and so does not fail the run.
+
+        These are jobs with a `failed(...)` need (they handle another job's failure) and jobs that are
+        explicitly listened to with `succeeded(...)` or `failed(...)` (the outcome is expected and handled).
+        A job that is also needed plainly is not tolerated: that declaration falls back to failing the run.
+        """
+        tolerated = {name for name, deps in dependencies.items() if any(state is NeedState.FAILED for _, state in deps)}
+        fails_run: set[str] = set()
+        for _, declared in self._jobs.values():
+            for need in declared:
+                reference = need.job if isinstance(need, Dependency) else need
+                target = reference if isinstance(reference, str) else _name(reference)
+                if not isinstance(need, Dependency):
+                    fails_run.add(target)
+                else:
+                    tolerated.add(target)
+        return tolerated - fails_run
+
+    def _resolve_needs(self) -> dict[str, list[str]]:
+        """Map every job to the names of the jobs it needs, whatever the required state."""
+        return {name: [target for target, _ in deps] for name, deps in self._resolve_dependencies().items()}
 
     def jobs_in_order(self) -> list[tuple[str, JobFunction]]:
         """Jobs in a valid sequential order: declaration order, with each job's `needs` moved before it."""
@@ -218,6 +245,30 @@ class Registry:
             trees.setdefault(find(name), []).append(name)
         return list(trees.values())
 
+    @staticmethod
+    def _settle(
+        pending: list[str],
+        dependencies: dict[str, list[tuple[str, NeedState]]],
+        outcomes: dict[str, NeedState | None],
+    ) -> list[str]:
+        """Mark pending jobs whose needs are resolved but unmet as skipped; return those ready to start."""
+        ready: list[str] = []
+        changed = True
+        while changed:
+            changed = False
+            ready = []
+            for name in list(pending):
+                needed = dependencies[name]
+                if not all(target in outcomes for target, _ in needed):
+                    continue
+                if all(outcomes[target] is state for target, state in needed):
+                    ready.append(name)
+                else:
+                    pending.remove(name)
+                    outcomes[name] = None
+                    changed = True
+        return ready
+
     def run_jobs(
         self,
         context: Context,
@@ -230,11 +281,18 @@ class Registry:
         After the first failure no new job starts; jobs already running finish, then that first
         exception is raised. Returns how many jobs completed successfully.
 
+        `failed(x)` needs are the exception: such a job runs once its needs are resolved and `x` failed,
+        even after a failure, and is skipped if `x` succeeded or was itself skipped. A failure of a job
+        with a `failed(...)` need is handled by it and does not fail the run; any other failure does.
+        Likewise a job that is needed only explicitly via `succeeded(...)` / `failed(...)` may fail without
+        failing the run; a plain `needs(job)` anywhere makes `job` failing fail the run.
+
         A job with git settings runs in a workspace made by `prepare(name, settings, context)` (its
         Context has that path as `repo_path`); without `prepare`, or without settings, it runs in `context`.
         `only` restricts the run to those jobs, which must include everything they need (e.g. one tree).
         """
         ordered = self.jobs_in_order()  # validates names and cycles before anything runs
+        dependencies = self._resolve_dependencies()
         needs = self._resolve_needs()
         if only is not None:
             unknown = set(only) - set(self._jobs)
@@ -247,14 +305,19 @@ class Registry:
         functions = dict(ordered)
         pending = [name for name, _ in ordered]
         done: set[str] = set()
+        outcomes: dict[str, NeedState | None] = {}  # None: skipped
+        tolerated = self._tolerated_failures(dependencies)
+        handlers = {name for name, deps in dependencies.items() if any(state is NeedState.FAILED for _, state in deps)}
         running: dict[Future[None], str] = {}
         failure: BaseException | None = None
 
         limit = max_workers or min(32, (os.cpu_count() or 1) + 4)
         with ThreadPoolExecutor(max_workers=limit) as pool:
             while pending or running:
-                if failure is None:
-                    ready = [name for name in pending if all(need in done for need in needs[name])]
+                ready = self._settle(pending, dependencies, outcomes)
+                if failure is not None:
+                    ready = [name for name in ready if name in handlers]
+                if ready:
                     for name in ready[: limit - len(running)]:
                         pending.remove(name)
                         git = self.git_settings_for(name) if prepare is not None else None
@@ -267,8 +330,11 @@ class Registry:
                     error = future.exception()
                     if error is None:
                         done.add(name)
-                    elif failure is None:
-                        failure = error
+                        outcomes[name] = NeedState.SUCCESS
+                    else:
+                        outcomes[name] = NeedState.FAILED
+                        if failure is None and name not in tolerated:
+                            failure = error
         if failure is not None:
             raise failure
         return len(done)

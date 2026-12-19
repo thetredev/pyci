@@ -6,7 +6,17 @@ from typing import Any
 
 import pytest
 
-from pyci import Context, DependencyError, Event, EventType, GitStrategy, Registry, SubmoduleStrategy
+from pyci import (
+    Context,
+    DependencyError,
+    Event,
+    EventType,
+    GitStrategy,
+    Registry,
+    SubmoduleStrategy,
+    failed,
+    succeeded,
+)
 from pyci.registry import JobFunction
 
 
@@ -469,3 +479,169 @@ def test_run_jobs_only_must_be_closed_under_needs(context: Context) -> None:
         registry.run_jobs(context, only=["b"])
     with pytest.raises(DependencyError, match="unknown jobs"):
         registry.run_jobs(context, only=["nope"])
+
+
+def _failing(registry: Registry, calls: list[str], name: str, *needs: Any) -> JobFunction:
+    def function(ctx: Context) -> None:
+        calls.append(name)
+        raise RuntimeError(name)
+
+    function.__name__ = name
+    return registry.job.needs(*needs)(function) if needs else registry.job(function)
+
+
+def test_failed_need_skips_handler_when_dependency_succeeds(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    x = _job(registry, calls, "x")
+    _job(registry, calls, "y", [failed(x)])
+    assert registry.run_jobs(context, max_workers=1) == 1
+    assert calls == ["x"]
+
+
+def test_failed_need_runs_handler_and_expected_failure_does_not_fail_the_run(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    _failing(registry, calls, "x")
+    _job(registry, calls, "y", [failed("x")])
+    assert registry.run_jobs(context, max_workers=1) == 1
+    assert calls == ["x", "y"]
+
+
+def test_failing_handler_does_not_fail_the_run(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    x = _job(registry, calls, "x")
+    _failing(registry, calls, "y", failed(x))
+    assert registry.run_jobs(context, max_workers=1) == 1
+    assert calls == ["x"]
+
+
+def test_failing_handler_of_failed_job_does_not_fail_the_run(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    _failing(registry, calls, "x")
+    _failing(registry, calls, "y", failed("x"))
+    assert registry.run_jobs(context, max_workers=1) == 0
+    assert calls == ["x", "y"]
+
+
+def test_plain_need_alongside_failed_need_still_fails_the_run(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    x = _failing(registry, calls, "x")
+    _job(registry, calls, "y", [failed(x)])
+    _job(registry, calls, "z", [x])
+    with pytest.raises(RuntimeError, match="x"):
+        registry.run_jobs(context, max_workers=1)
+    assert calls == ["x", "y"]
+
+
+def test_plain_dependents_of_failed_job_do_not_run_but_handlers_do(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    _failing(registry, calls, "x")
+    _job(registry, calls, "after", ["x"])
+    _job(registry, calls, "handler", [failed("x")])
+    with pytest.raises(RuntimeError):
+        registry.run_jobs(context, max_workers=1)
+    assert calls == ["x", "handler"]
+
+
+def test_handler_of_skipped_job_is_skipped(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    _failing(registry, calls, "a")
+    _job(registry, calls, "x", ["a"])
+    _job(registry, calls, "y", [failed("x")])
+    with pytest.raises(RuntimeError):
+        registry.run_jobs(context, max_workers=1)
+    assert calls == ["a"]
+
+
+def test_handler_can_mix_success_and_failed_needs(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    a = _job(registry, calls, "a")
+    _failing(registry, calls, "b")
+    _job(registry, calls, "mixed", [succeeded(a), failed("b")])
+    assert registry.run_jobs(context, max_workers=1) == 2
+    assert sorted(calls) == ["a", "b", "mixed"]
+
+
+def test_failed_need_validates_and_orders_like_needs() -> None:
+    registry = Registry()
+    _job(registry, [], "y", [failed("ghost")])
+    with pytest.raises(DependencyError):
+        registry.jobs_in_order()
+    cyclic = Registry()
+    _job(cyclic, [], "a", [failed("b")])
+    _job(cyclic, [], "b", ["a"])
+    with pytest.raises(DependencyError, match="cycle"):
+        cyclic.jobs_in_order()
+
+
+def test_failed_need_joins_jobs_into_one_tree() -> None:
+    registry = Registry()
+    x = _job(registry, [], "x")
+    _job(registry, [], "y", [failed(x)])
+    assert registry.job_trees() == [["x", "y"]]
+
+
+def test_plain_need_fails_the_run_when_the_dependency_fails(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    _failing(registry, calls, "a")
+    _job(registry, calls, "b", ["a"])
+    with pytest.raises(RuntimeError, match="a"):
+        registry.run_jobs(context, max_workers=1)
+    assert calls == ["a"]
+
+
+def test_explicit_succeeded_need_tolerates_dependency_failure(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    a = _failing(registry, calls, "a")
+    _job(registry, calls, "b", [succeeded(a)])
+    _job(registry, calls, "other")
+    assert registry.run_jobs(context, max_workers=1) == 1
+    assert calls == ["a", "other"]
+
+
+def test_explicit_succeeded_need_runs_when_dependency_succeeds(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    _job(registry, calls, "a")
+    _job(registry, calls, "b", [succeeded("a")])
+    assert registry.run_jobs(context, max_workers=1) == 2
+    assert calls == ["a", "b"]
+
+
+def test_succeeded_listener_failure_fails_the_run(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    _job(registry, calls, "a")
+    _failing(registry, calls, "b", succeeded("a"))
+    with pytest.raises(RuntimeError, match="b"):
+        registry.run_jobs(context, max_workers=1)
+
+
+def test_plain_and_succeeded_needs_together_still_fail_the_run(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    a = _failing(registry, calls, "a")
+    _job(registry, calls, "b", [a])
+    _job(registry, calls, "c", [succeeded(a)])
+    with pytest.raises(RuntimeError, match="a"):
+        registry.run_jobs(context, max_workers=1)
+    assert calls == ["a"]
+
+
+def test_failed_and_succeeded_needs_together_handle_both_outcomes(context: Context) -> None:
+    registry = Registry()
+    calls: list[str] = []
+    a = _failing(registry, calls, "a")
+    _job(registry, calls, "b", [failed(a)])
+    _job(registry, calls, "c", [succeeded(a)])
+    assert registry.run_jobs(context, max_workers=1) == 1
+    assert calls == ["a", "b"]
