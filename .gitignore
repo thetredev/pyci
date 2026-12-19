@@ -1,3 +1,7 @@
+# runner execution temp data
+/config.toml
+/builds
+
 # Python
 .venv/
 __pycache__/
